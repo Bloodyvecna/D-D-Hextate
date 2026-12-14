@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Luci 3 - Estrella del Amanecer (Core Runner)</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131a26;
+      --border: #253044;
+      --text: #e6edf3;
+      --muted: #8b9bb4;
+      --accent: #38bdf8;
+      --danger: #f87171;
+      --ok: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    .layout {
+      max-width: 980px;
+      margin: 0 auto;
+      display: grid;
+      gap: 14px;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    button {
+      background: #1c2738;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px 12px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    button:hover { border-color: var(--accent); }
+    .grid-board {
+      display: grid;
+      grid-template-columns: repeat(8, 36px);
+      gap: 4px;
+      margin-top: 10px;
+    }
+    .cell {
+      width: 36px;
+      height: 36px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+      font-weight: 700;
+      background: #0e141f;
+    }
+    .cell.player { background: #0c4a6e; border-color: var(--accent); color: #bae6fd; }
+    .cell.enemy { background: #450a0a; border-color: var(--danger); color: #fecaca; }
+    .cell.obstacle { background: #27272a; color: #a1a1aa; }
+    pre {
+      margin: 0;
+      padding: 12px;
+      background: #070a10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: #cbd5e1;
+      font-size: 12px;
+      overflow-x: auto;
+      max-height: 280px;
+      white-space: pre-wrap;
+    }
+    .meta { color: var(--muted); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <div class="panel">
+      <h2 style="margin:0 0 6px 0;">Estrella del Amanecer - Prueba Local (GitHub Pages)</h2>
+      <div id="statusBar" class="meta">Inicializando...</div>
+      <div class="row" style="margin-top:10px;">
+        <button id="btnMoveEast">Mover +X</button>
+        <button id="btnMoveNorth">Mover -Y</button>
+        <button id="btnAttack">Ataque (1d20 + 1d6)</button>
+        <button id="btnBrutalExec">Ejecución Brutal + Asco</button>
+        <button id="btnSubmit">Someter / Forcejeo</button>
+        <button id="btnFork">Clonar Rama</button>
+        <button id="btnReset">Reiniciar Seed 777</button>
+      </div>
+      <div id="localGrid" class="grid-board"></div>
+    </div>
+
+    <div class="panel">
+      <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+        <strong>Logs del Core</strong>
+        <button id="btnCopyLogs">Copiar Logs</button>
+      </div>
+      <pre id="logOutput"></pre>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
