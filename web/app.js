@@ -1,9 +1,32 @@
 // web/app.js
 import { createGameCore } from "../core/index.js";
 import { createInitialState } from "../core/state/schema.js";
+import { cloneState } from "../core/state/clone.js";
 import { resolveCheck } from "../core/dice/formulas.js";
 import { resolveStealthControl } from "../core/rules/stealth_control.js";
 import { runWorldTick } from "../core/engine/worldTick.js";
+
+const statusBar = document.getElementById("statusBar");
+const localGrid = document.getElementById("localGrid");
+const logOutput = document.getElementById("logOutput");
+
+function showFatalError(err) {
+  const msg = String(err?.stack || err?.message || err);
+  if (statusBar) {
+    statusBar.textContent = "Error al cargar/ejecutar el runner del chunk campamento.";
+  }
+  if (logOutput) {
+    logOutput.textContent = msg;
+  }
+}
+
+window.addEventListener("error", (ev) => {
+  showFatalError(ev.error || ev.message);
+});
+
+window.addEventListener("unhandledrejection", (ev) => {
+  showFatalError(ev.reason);
+});
 
 export function createCampamentoChunk(seed = 777) {
   return createInitialState({
@@ -95,7 +118,7 @@ export function createCampamentoChunk(seed = 777) {
 
 function createResolver() {
   return function resolveAction(state, action, roller) {
-    const nextState = structuredClone(state);
+    const nextState = cloneState(state);
     nextState.meta.turn += 1;
     const t = nextState.meta.turn;
     const b = nextState.meta.branchId;
@@ -220,13 +243,10 @@ let core = createGameCore({
   worldTickFn: runWorldTick,
 });
 
-const statusBar = document.getElementById("statusBar");
-const localGrid = document.getElementById("localGrid");
-const logOutput = document.getElementById("logOutput");
-
 function ensureWorldTickButton() {
   if (document.getElementById("btnWorldTick")) return;
   const row = document.querySelector(".row");
+  const forkBtn = document.getElementById("btnFork");
   if (!row) return;
   const btn = document.createElement("button");
   btn.id = "btnWorldTick";
@@ -235,7 +255,7 @@ function ensureWorldTickButton() {
     await core.step({ type: "world_tick" });
     render();
   });
-  row.insertBefore(btn, document.getElementById("btnFork"));
+  row.insertBefore(btn, forkBtn || null);
 }
 
 function render() {
@@ -287,41 +307,55 @@ function render() {
     }
   }
 
-  logOutput.textContent = core.exportLogs("text");
+  const eventsSummary =
+    s.pendingRumorsAndEvents.length > 0
+      ? `\n--- Eventos Lejanos (${s.pendingRumorsAndEvents.length}) ---\n` +
+        s.pendingRumorsAndEvents
+          .slice(-6)
+          .map((ev) => `[${ev.regionId}] ${ev.type} (sev:${ev.severity}, tension:${ev.tension})`)
+          .join("\n")
+      : "";
+
+  logOutput.textContent = `${core.exportLogs("text")}${eventsSummary}`;
 }
 
-document.getElementById("btnMoveEast").addEventListener("click", async () => {
+function bindClick(id, handler) {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener("click", handler);
+}
+
+bindClick("btnMoveEast", async () => {
   await core.step({ type: "move", dx: 1, dy: 0 });
   render();
 });
 
-document.getElementById("btnMoveNorth").addEventListener("click", async () => {
+bindClick("btnMoveNorth", async () => {
   await core.step({ type: "move", dx: 0, dy: -1 });
   render();
 });
 
-document.getElementById("btnAttack").addEventListener("click", async () => {
+bindClick("btnAttack", async () => {
   await core.step({ type: "attack" });
   render();
 });
 
-document.getElementById("btnBrutalExec").addEventListener("click", async () => {
+bindClick("btnBrutalExec", async () => {
   await core.step({ type: "stealth_control", mode: "brutal_execution" });
   render();
 });
 
-document.getElementById("btnSubmit").addEventListener("click", async () => {
+bindClick("btnSubmit", async () => {
   await core.step({ type: "stealth_control", mode: "grapple_submit" });
   render();
 });
 
-document.getElementById("btnFork").addEventListener("click", () => {
+bindClick("btnFork", () => {
   branchCounter += 1;
   core = core.forkBranch(`rama_${branchCounter}`);
   render();
 });
 
-document.getElementById("btnReset").addEventListener("click", () => {
+bindClick("btnReset", () => {
   branchCounter = 1;
   core = createGameCore({
     seed: 777,
@@ -332,10 +366,14 @@ document.getElementById("btnReset").addEventListener("click", () => {
   render();
 });
 
-document.getElementById("btnCopyLogs").addEventListener("click", async () => {
+bindClick("btnCopyLogs", async () => {
   if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(core.exportLogs("text"));
+    await navigator.clipboard.writeText(logOutput.textContent || "");
   }
 });
 
-render();
+try {
+  render();
+} catch (err) {
+  showFatalError(err);
+}
