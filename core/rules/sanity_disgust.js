@@ -10,9 +10,6 @@ function manhattanDistance(a, b) {
   return Math.abs((a.x ?? 0) - (b.x ?? 0)) + Math.abs((a.y ?? 0) - (b.y ?? 0));
 }
 
-/**
- * Evalua el acceso a ejecuciones brutales y cadenas segun insanidad y sanidad.
- */
 export function evaluateInsanityAccess(player, options = {}) {
   const insanity = clamp(Number(player?.insanity) || 0, 0, 100);
   const sanity = clamp(Number(player?.sanity) || 0, 0, 100);
@@ -52,9 +49,6 @@ export function evaluateInsanityAccess(player, options = {}) {
 
 export const evaluateBrutalActionAccess = evaluateInsanityAccess;
 
-/**
- * Estabiliza sanidad y reduce insanidad gradualmente (descanso o tick tranquilo).
- */
 export function stabilizeSanity(state, options = {}) {
   const nextState = cloneState(state);
   const sanityGain = Math.max(0, Number(options.sanityGain) || 3);
@@ -70,10 +64,6 @@ export function stabilizeSanity(state, options = {}) {
   };
 }
 
-/**
- * Resuelve el impacto mental en el jugador y el check de Asco en testigos cercanos
- * con linea de vision real (sin atravesar muros opacos).
- */
 export function resolveDisgustForWitnesses(state, roller, options = {}) {
   const nextState = cloneState(state);
   const access = evaluateInsanityAccess(nextState.player, options);
