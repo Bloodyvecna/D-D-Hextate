@@ -2,178 +2,180 @@
 import { cloneState } from "../state/clone.js";
 import { hasLineOfSight } from "./detection.js";
 
-const DEFAULT_BRUTAL_INSANITY_THRESHOLD = 45;
-const DEFAULT_CHAIN_INSANITY_THRESHOLD = 60;
-
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
-function getDistance(a, b) {
-  const dx = (a?.x ?? 0) - (b?.x ?? 0);
-  const dy = (a?.y ?? 0) - (b?.y ?? 0);
-  return Math.hypot(dx, dy);
+function manhattanDistance(a, b) {
+  return Math.abs((a.x ?? 0) - (b.x ?? 0)) + Math.abs((a.y ?? 0) - (b.y ?? 0));
 }
 
-function addConditionUnique(enemy, conditionName) {
-  if (!Array.isArray(enemy.conditions)) {
-    enemy.conditions = [];
-  }
-  if (!enemy.conditions.includes(conditionName)) {
-    enemy.conditions.push(conditionName);
-  }
-}
-
-export function evaluateInsanityAccess(player, options = {}) {
+/**
+ * Evalua que acciones brutales puede ejecutar el jugador segun su insanidad y sanidad.
+ */
+export function evaluateBrutalActionAccess(player, options = {}) {
   const insanity = clamp(Number(player?.insanity) || 0, 0, 100);
-  const chainCount = Math.max(1, Number(options.chainCount) || 1);
-  const requiredInsanity =
-    Number(options.insanityThreshold) ||
-    (chainCount > 1
-      ? DEFAULT_CHAIN_INSANITY_THRESHOLD
-      : DEFAULT_BRUTAL_INSANITY_THRESHOLD);
+  const sanity = clamp(Number(player?.sanity) || 0, 0, 100);
+  const requestedChain = Math.max(1, Number(options.chainCount) || 1);
+
+  const minBrutalInsanity = 50;
+  const minChainInsanity = 75;
+
+  const allowed = insanity >= minBrutalInsanity;
+  const maxChain =
+    insanity >= 90 ? 3 : insanity >= minChainInsanity ? 2 : allowed ? 1 : 0;
+
+  let mentalState = "lucido";
+  if (insanity >= 90) {
+    mentalState = "impulso_descontrolado";
+  } else if (sanity <= 25) {
+    mentalState = "inestable";
+  } else if (insanity >= 50) {
+    mentalState = "desinhibido";
+  }
 
   return {
-    allowed: insanity >= requiredInsanity,
-    currentInsanity: insanity,
-    requiredInsanity,
-    chainCount,
+    allowed,
+    insanity,
+    sanity,
+    mentalState,
+    requestedChain,
+    effectiveChain: allowed ? Math.min(requestedChain, maxChain) : 0,
+    maxChain,
+    rollModifiers: {
+      precisionMod: mentalState === "impulso_descontrolado" ? -2 : sanity <= 25 ? -1 : 0,
+      intimidationMod: insanity >= 75 ? 3 : insanity >= 50 ? 1 : 0,
+      stealthNoisePenalty: mentalState === "impulso_descontrolado" ? 2 : 0,
+    },
   };
 }
 
+/**
+ * Recupera o estabiliza sanidad de forma controlada (ej. descanso o tick tranquilo).
+ */
+export function stabilizeSanity(state, options = {}) {
+  const nextState = cloneState(state);
+  const sanityGain = Math.max(0, Number(options.sanityGain) || 3);
+  const insanityDecay = Math.max(0, Number(options.insanityDecay) || 2);
+
+  nextState.player.sanity = clamp((Number(nextState.player.sanity) || 50) + sanityGain, 0, 100);
+  nextState.player.insanity = clamp((Number(nextState.player.insanity) || 0) - insanityDecay, 0, 100);
+
+  return {
+    nextState,
+    sanity: nextState.player.sanity,
+    insanity: nextState.player.insanity,
+  };
+}
+
+/**
+ * Resuelve el impacto mental en el jugador y el check de Asco en testigos cercanos
+ * con linea de vision real (sin atravesar muros opacos).
+ */
 export function resolveDisgustForWitnesses(state, roller, options = {}) {
   const nextState = cloneState(state);
-  const {
-    sourcePos = nextState.player.position,
-    brutality = 65,
-    chainCount = 1,
-    witnessRadius = 8,
-    baseDc = 13,
-    targetEnemyId = null,
-    insanityCost = 4,
-    sanityCost = 5,
-  } = options;
+  const access = evaluateBrutalActionAccess(nextState.player, options);
 
-  const access = evaluateInsanityAccess(nextState.player, options);
-  if (!access.allowed) {
+  if (options.actionExecuted === false || !access.allowed) {
     return {
       nextState,
       access,
       disgustChecks: [],
       triggeredVomiting: [],
       triggeredTerror: [],
+      mentalDelta: { sanityDelta: 0, insanityDelta: 0 },
     };
   }
 
-  const safeBrutality = clamp(Number(brutality) || 50, 1, 100);
-  const safeChain = Math.max(1, Number(chainCount) || 1);
-  const obstacles = nextState.activeZone?.grid?.obstacles ?? [];
-  const enemies = nextState.activeZone?.enemies ?? [];
-
-  nextState.player.insanity = clamp(
-    (Number(nextState.player.insanity) || 0) + (safeChain > 1 ? insanityCost + 3 : insanityCost),
-    0,
-    100
-  );
-  nextState.player.sanity = clamp(
-    (Number(nextState.player.sanity) || 0) - (safeChain > 1 ? sanityCost + 4 : sanityCost),
-    0,
-    100
-  );
+  const origin = options.origin ?? nextState.player.position;
+  const witnessRadius = Math.max(1, Number(options.witnessRadius) || 7);
+  const brutality = clamp(Number(options.brutality) || 75, 10, 100);
+  const baseDc = Number(options.baseDc) || 12;
+  const excludeIds = new Set(options.excludeEnemyIds || []);
+  const obstacles = nextState.activeZone?.grid?.obstacles || [];
 
   const disgustChecks = [];
   const triggeredVomiting = [];
   const triggeredTerror = [];
 
-  for (const enemy of enemies) {
-    if (!enemy || enemy.alive === false || enemy.captured || enemy.id === targetEnemyId) {
+  for (const enemy of nextState.activeZone?.enemies || []) {
+    if (!enemy.alive || enemy.captured || excludeIds.has(enemy.id)) {
       continue;
     }
 
-    const dist = getDistance(enemy.position, sourcePos);
-    const los = hasLineOfSight(enemy.position, sourcePos, obstacles);
-
-    if (dist > witnessRadius || (!los && dist > 2.5)) {
+    const dist = manhattanDistance(origin, enemy.position);
+    if (dist > witnessRadius) {
       continue;
     }
 
-    const proximityFactor = clamp(1.35 - dist / Math.max(1, witnessRadius), 0.35, 1.35);
-    const chainMultiplier = 1 + (safeChain - 1) * 0.25;
-    const losMultiplier = los ? 1.15 : 0.75;
+    const seesEvent = hasLineOfSight(enemy.position, origin, obstacles);
+    if (!seesEvent) {
+      continue;
+    }
 
-    const addedDisgust = Math.round(
-      (safeBrutality * 0.45 + safeChain * 12) * proximityFactor * chainMultiplier * losMultiplier
-    );
-
-    const prevMeter = clamp(Number(enemy.disgust?.meter) || 0, 0, 100);
-    const nextMeter = clamp(prevMeter + addedDisgust, 0, 100);
+    const nerveMod = Number(enemy.stats?.nerveMod) || 0;
+    const prevDisgust = clamp(Number(enemy.disgust?.meter) || 0, 0, 100);
     const threshold = Number(enemy.disgust?.threshold) || 40;
+    const proximityBonus = Math.max(0, (witnessRadius - dist) * 4);
+    const disgustGain = Math.round(brutality * 0.35 + proximityBonus);
+    const newDisgust = clamp(prevDisgust + disgustGain, 0, 100);
 
-    let checkRecord = null;
-
-    if (nextMeter >= threshold || safeChain > 1 || safeBrutality >= 75) {
-      const d20 = roller.rollD20();
-      const nerveMod = Number(enemy.stats?.nerveMod) || 0;
-      const meterPenalty = Math.floor(nextMeter / 35);
-      const dc =
-        baseDc +
-        Math.floor(safeBrutality / 25) +
-        (safeChain - 1) * 2 +
-        meterPenalty;
-
-      const total = d20.chosen + nerveMod;
-      const passed = d20.isCritSuccess || (!d20.isCritFail && total >= dc);
-
-      let outcome = "compostura";
-      if (!passed) {
-        const deficit = dc - total;
-        if (nextMeter >= 80 || deficit >= 6 || d20.isCritFail) {
-          outcome = "terror";
-          addConditionUnique(enemy, "aterrorizado");
-          triggeredTerror.push(enemy.id);
-        } else {
-          outcome = "vomito";
-          addConditionUnique(enemy, "nauseas_vomito");
-          triggeredVomiting.push(enemy.id);
-        }
-      }
-
-      checkRecord = {
-        enemyId: enemy.id,
-        name: enemy.name,
-        d20: d20.chosen,
-        nerveMod,
-        total,
-        dc,
-        passed,
-        outcome,
-        disgustMeter: nextMeter,
-      };
-    }
+    const dc = baseDc + Math.floor(brutality / 30) + (access.effectiveChain > 1 ? 2 : 0);
+    const d20 = roller ? roller.rollDie(20) : 10;
+    const total = d20 + nerveMod;
+    const passed = total >= dc && newDisgust < 85;
 
     enemy.disgust = {
-      meter: nextMeter,
+      meter: newDisgust,
       threshold,
-      lastCheck: checkRecord,
+      lastCheck: { d20, nerveMod, total, dc, passed },
     };
+
+    let outcome = "resiste";
+    if (!passed && newDisgust >= threshold) {
+      if (nerveMod <= -2 || newDisgust >= 75) {
+        outcome = "aterrorizado";
+        if (!enemy.conditions.includes("aterrorizado")) {
+          enemy.conditions.push("aterrorizado");
+        }
+        triggeredTerror.push(enemy.id);
+      } else {
+        outcome = "nauseas_vomito";
+        if (!enemy.conditions.includes("nauseas_vomito")) {
+          enemy.conditions.push("nauseas_vomito");
+        }
+        triggeredVomiting.push(enemy.id);
+      }
+    }
 
     disgustChecks.push({
       enemyId: enemy.id,
-      name: enemy.name,
-      distance: Number(dist.toFixed(2)),
-      hasLineOfSight: los,
-      addedDisgust,
-      previousMeter: prevMeter,
-      newMeter: nextMeter,
-      check: checkRecord,
+      enemyName: enemy.name,
+      distance: dist,
+      d20,
+      nerveMod,
+      total,
+      dc,
+      passed,
+      previousDisgust: prevDisgust,
+      newDisgust,
+      outcome,
     });
   }
 
+  const witnessImpact = (triggeredVomiting.length + triggeredTerror.length) * 3;
+  const sanityDelta = -(3 + (access.effectiveChain - 1) * 2);
+  const insanityDelta = 4 + (access.effectiveChain - 1) * 2 + witnessImpact;
+
+  nextState.player.sanity = clamp((Number(nextState.player.sanity) || 50) + sanityDelta, 0, 100);
+  nextState.player.insanity = clamp((Number(nextState.player.insanity) || 0) + insanityDelta, 0, 100);
+
   return {
     nextState,
-    access,
+    access: evaluateBrutalActionAccess(nextState.player, options),
     disgustChecks,
     triggeredVomiting,
     triggeredTerror,
+    mentalDelta: { sanityDelta, insanityDelta },
   };
 }
