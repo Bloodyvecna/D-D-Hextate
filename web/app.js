@@ -3,50 +3,92 @@ import { createGameCore } from "../core/index.js";
 import { createInitialState } from "../core/state/schema.js";
 import { resolveCheck } from "../core/dice/formulas.js";
 import { resolveStealthControl } from "../core/rules/stealth_control.js";
+import { runWorldTick } from "../core/engine/worldTick.js";
 
-function buildInitialState() {
+export function createCampamentoChunk(seed = 777) {
   return createInitialState({
-    seed: 777,
+    seed,
+    phase: "exploration",
+    worldClock: {
+      day: 1,
+      timeBlock: "dusk",
+      weather: "clear",
+    },
     player: {
       id: "player",
       name: "Operativo",
+      classId: "stalker",
       attributes: { FUE: 15, DES: 16, CON: 12, INT: 11, SAB: 12, CAR: 10 },
-      position: { zoneId: "sector_01", x: 1, y: 1 },
+      position: { zoneId: "campamento", x: 1, y: 2 },
+      hp: { current: 20, max: 20 },
       sanity: 45,
-      insanity: 70,
+      insanity: 72,
       stealthState: "hidden",
       extraDice: ["1d6"],
+      inventory: ["cuerda_utilitaria", "hoja_tactica"],
     },
     activeZone: {
-      id: "sector_01",
-      name: "Sector Activo",
-      adjacentZoneIds: ["sector_02"],
+      id: "campamento",
+      name: "Chunk Campamento",
+      adjacentZoneIds: ["perimetro_norte", "camino_llano"],
       grid: {
         width: 16,
         height: 16,
-        obstacles: [{ x: 3, y: 3, blocksVision: true }],
-        interactiveProps: [{ id: "pipe_01", type: "pipe", x: 2, y: 1 }],
+        obstacles: [
+          { x: 3, y: 1, blocksVision: true },
+          { x: 3, y: 2, blocksVision: true },
+          { x: 5, y: 4, blocksVision: true },
+          { x: 6, y: 4, blocksVision: true },
+        ],
+        interactiveProps: [
+          { id: "pipe_01", type: "pipe", x: 2, y: 2 },
+          { id: "tent_cover_01", type: "tent_cover", x: 1, y: 3 },
+        ],
       },
       enemies: [
         {
-          id: "enemy_01",
-          name: "Centinela",
-          position: { x: 2, y: 1 },
+          id: "guard_camp_01",
+          name: "Centinela de Fogata",
+          archetype: "guard",
+          position: { x: 2, y: 2 },
           hp: { current: 12, max: 12 },
-          stats: { armorClass: 12, nerveMod: -2, grappleMod: 1 },
+          stats: { armorClass: 12, nerveMod: -3, grappleMod: 1 },
           awareness: { level: "ignorante", meter: 0, hasLineOfSight: false },
-          disgust: { meter: 25, threshold: 40, lastCheck: null },
+          disgust: { meter: 30, threshold: 40, lastCheck: null },
         },
         {
-          id: "enemy_02",
-          name: "Vigía Tras Muro",
-          position: { x: 4, y: 4 },
+          id: "guard_camp_02",
+          name: "Vigía de Carpa",
+          archetype: "guard",
+          position: { x: 4, y: 2 },
           hp: { current: 12, max: 12 },
-          stats: { armorClass: 12, nerveMod: 2, grappleMod: 0 },
+          stats: { armorClass: 12, nerveMod: -2, grappleMod: 0 },
+          awareness: { level: "ignorante", meter: 0, hasLineOfSight: false },
+          disgust: { meter: 20, threshold: 40, lastCheck: null },
+        },
+        {
+          id: "guard_camp_03",
+          name: "Custodio Tras Muro",
+          archetype: "guard",
+          position: { x: 7, y: 5 },
+          hp: { current: 14, max: 14 },
+          stats: { armorClass: 13, nerveMod: 3, grappleMod: 2 },
           awareness: { level: "ignorante", meter: 0, hasLineOfSight: false },
           disgust: { meter: 0, threshold: 40, lastCheck: null },
         },
       ],
+    },
+    distantRegions: {
+      perimetro_norte: {
+        tension: 4,
+        eventChance: 0.55,
+        eventPool: ["patrol_shift", "supply_raid", "faction_rumor"],
+      },
+      camino_llano: {
+        tension: 2,
+        eventChance: 0.4,
+        eventPool: ["faction_rumor", "unrest_spike", "patrol_shift"],
+      },
     },
   });
 }
@@ -78,7 +120,7 @@ function createResolver() {
           evaluateDetection: true,
         },
         advanceWorld: false,
-        fallbackNarration: `[T${t}][${b}] Movimiento a (${to.x}, ${to.y}).`,
+        fallbackNarration: `[T${t}][${b}] Movimiento en [campamento] a (${to.x}, ${to.y}).`,
       };
     }
 
@@ -89,7 +131,7 @@ function createResolver() {
           nextState,
           mechanicResult: { actionType: "attack", success: false, noiseLevel: 0 },
           advanceWorld: false,
-          fallbackNarration: `[T${t}][${b}] Sin objetivos activos.`,
+          fallbackNarration: `[T${t}][${b}] Sin objetivos activos en [campamento].`,
         };
       }
 
@@ -127,7 +169,7 @@ function createResolver() {
         targetEnemyId: target?.id ?? null,
         propId: "pipe_01",
         chainCount: action.mode === "brutal_execution" ? 2 : 1,
-        brutality: 85,
+        brutality: 90,
         witnessRadius: 8,
         baseDc: 13,
       });
@@ -147,11 +189,25 @@ function createResolver() {
       };
     }
 
+    if (action?.type === "world_tick") {
+      return {
+        nextState,
+        mechanicResult: {
+          actionType: "world_tick",
+          success: true,
+          noiseLevel: 0,
+          evaluateDetection: true,
+        },
+        advanceWorld: true,
+        fallbackNarration: `[T${t}][${b}] Tick de regiones lejanas ejecutado.`,
+      };
+    }
+
     return {
       nextState,
       mechanicResult: { actionType: action?.type ?? "noop", success: true, noiseLevel: 0 },
       advanceWorld: false,
-      fallbackNarration: `[T${t}][${b}] Acción resuelta.`,
+      fallbackNarration: `[T${t}][${b}] Acción resuelta en [campamento].`,
     };
   };
 }
@@ -159,25 +215,41 @@ function createResolver() {
 let branchCounter = 1;
 let core = createGameCore({
   seed: 777,
-  initialState: buildInitialState(),
+  initialState: createCampamentoChunk(777),
   resolverFn: createResolver(),
+  worldTickFn: runWorldTick,
 });
 
 const statusBar = document.getElementById("statusBar");
 const localGrid = document.getElementById("localGrid");
 const logOutput = document.getElementById("logOutput");
 
+function ensureWorldTickButton() {
+  if (document.getElementById("btnWorldTick")) return;
+  const row = document.querySelector(".row");
+  if (!row) return;
+  const btn = document.createElement("button");
+  btn.id = "btnWorldTick";
+  btn.textContent = "Avanzar Mundo";
+  btn.addEventListener("click", async () => {
+    await core.step({ type: "world_tick" });
+    render();
+  });
+  row.insertBefore(btn, document.getElementById("btnFork"));
+}
+
 function render() {
+  ensureWorldTickButton();
   const s = core.getState();
   const p = s.player;
   const enemiesAlive = s.activeZone.enemies.filter((e) => e.alive && !e.captured);
 
   statusBar.textContent =
-    `Rama: ${s.meta.branchId} | Turno: ${s.meta.turn} | Fase: ${s.meta.phase} | ` +
+    `Chunk: ${s.activeZone.id} | Rama: ${s.meta.branchId} | Turno: ${s.meta.turn} | Fase: ${s.meta.phase} | ` +
     `Pos: (${p.position.x}, ${p.position.y}) | HP: ${p.hp.current}/${p.hp.max} | ` +
-    `Insanidad: ${p.insanity} | Sigilo: ${p.stealthState} | Enemigos activos: ${enemiesAlive.length}`;
+    `Insanidad: ${p.insanity} | Sigilo: ${p.stealthState} | Enemigos activos: ${enemiesAlive.length} | ` +
+    `Rumores/Eventos: ${s.pendingRumorsAndEvents.length}`;
 
-  // Ventana local 8x8 centrada alrededor del jugador para mantener bajo consumo
   const viewSize = 8;
   const startX = Math.max(0, p.position.x - 3);
   const startY = Math.max(0, p.position.y - 3);
@@ -253,8 +325,9 @@ document.getElementById("btnReset").addEventListener("click", () => {
   branchCounter = 1;
   core = createGameCore({
     seed: 777,
-    initialState: buildInitialState(),
+    initialState: createCampamentoChunk(777),
     resolverFn: createResolver(),
+    worldTickFn: runWorldTick,
   });
   render();
 });
