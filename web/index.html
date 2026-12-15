@@ -3,114 +3,221 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Luci 3 - Estrella del Amanecer (Core Runner)</title>
+  <title>Estrella del Amanecer — Chunk Campamento</title>
   <style>
     :root {
-      --bg: #0b0f17;
-      --panel: #131a26;
-      --border: #253044;
+      --bg: #090d14;
+      --panel: #111824;
+      --panel-alt: #0c121b;
+      --border: #223047;
       --text: #e6edf3;
       --muted: #8b9bb4;
       --accent: #38bdf8;
       --danger: #f87171;
+      --warn: #fbbf24;
       --ok: #34d399;
     }
-    * { box-sizing: border-box; }
+
+    * {
+      box-sizing: border-box;
+    }
+
     body {
       margin: 0;
-      padding: 16px;
+      padding: 14px;
       background: var(--bg);
       color: var(--text);
-      font-family: system-ui, -apple-system, sans-serif;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.4;
     }
-    .layout {
-      max-width: 980px;
+
+    .app {
+      max-width: 960px;
       margin: 0 auto;
       display: grid;
-      gap: 14px;
+      gap: 12px;
     }
-    .panel {
+
+    .card {
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 14px;
+      padding: 12px;
     }
-    .row {
+
+    h1 {
+      margin: 0 0 4px 0;
+      font-size: 18px;
+    }
+
+    .status {
+      color: var(--muted);
+      font-size: 13px;
+      word-break: break-word;
+    }
+
+    .controls {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
-      align-items: center;
+      margin-top: 10px;
     }
+
     button {
-      background: #1c2738;
+      background: #182334;
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 7px;
-      padding: 8px 12px;
+      padding: 8px 11px;
+      font-size: 13px;
+      font-weight: 600;
       cursor: pointer;
-      font-size: 14px;
     }
-    button:hover { border-color: var(--accent); }
+
+    button:hover {
+      border-color: var(--accent);
+    }
+
+    button:active {
+      transform: translateY(1px);
+    }
+
+    button.danger {
+      border-color: rgba(248, 113, 113, 0.5);
+      color: #fecaca;
+    }
+
+    button.accent {
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #bae6fd;
+    }
+
+    .grid-wrap {
+      margin-top: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      align-items: flex-start;
+    }
+
     .grid-board {
       display: grid;
       grid-template-columns: repeat(8, 36px);
       gap: 4px;
-      margin-top: 10px;
     }
+
     .cell {
       width: 36px;
       height: 36px;
       border-radius: 5px;
       border: 1px solid var(--border);
+      background: var(--panel-alt);
       display: grid;
       place-items: center;
       font-size: 12px;
       font-weight: 700;
-      background: #0e141f;
+      color: var(--muted);
     }
-    .cell.player { background: #0c4a6e; border-color: var(--accent); color: #bae6fd; }
-    .cell.enemy { background: #450a0a; border-color: var(--danger); color: #fecaca; }
-    .cell.obstacle { background: #27272a; color: #a1a1aa; }
-    pre {
-      margin: 0;
-      padding: 12px;
-      background: #070a10;
-      border: 1px solid var(--border);
-      border-radius: 8px;
+
+    .cell.player {
+      background: #0c4a6e;
+      border-color: var(--accent);
+      color: #e0f2fe;
+    }
+
+    .cell.enemy {
+      background: #450a0a;
+      border-color: var(--danger);
+      color: #fecaca;
+    }
+
+    .cell.obstacle {
+      background: #23272f;
+      border-color: #3b4252;
       color: #cbd5e1;
+    }
+
+    .legend {
       font-size: 12px;
-      overflow-x: auto;
-      max-height: 280px;
+      color: var(--muted);
+      display: grid;
+      gap: 4px;
+    }
+
+    .error-box {
+      display: none;
+      margin-top: 10px;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--danger);
+      background: rgba(127, 29, 29, 0.25);
+      color: #fecaca;
+      font-size: 12px;
       white-space: pre-wrap;
     }
-    .meta { color: var(--muted); font-size: 13px; }
+
+    .log-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    pre {
+      margin: 0;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #06090f;
+      color: #d8e2ef;
+      font-size: 12px;
+      max-height: 320px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
   </style>
 </head>
 <body>
-  <div class="layout">
-    <div class="panel">
-      <h2 style="margin:0 0 6px 0;">Estrella del Amanecer - Prueba Local (GitHub Pages)</h2>
-      <div id="statusBar" class="meta">Inicializando...</div>
-      <div class="row" style="margin-top:10px;">
-        <button id="btnMoveEast">Mover +X</button>
-        <button id="btnMoveNorth">Mover -Y</button>
-        <button id="btnAttack">Ataque (1d20 + 1d6)</button>
-        <button id="btnBrutalExec">Ejecución Brutal + Asco</button>
-        <button id="btnSubmit">Someter / Forcejeo</button>
-        <button id="btnFork">Clonar Rama</button>
-        <button id="btnReset">Reiniciar Seed 777</button>
-      </div>
-      <div id="localGrid" class="grid-board"></div>
-    </div>
+  <main class="app">
+    <section class="card">
+      <h1>Estrella del Amanecer — Chunk Campamento</h1>
+      <div id="statusBar" class="status">Cargando módulo ./app.js...</div>
+      <div id="errorBox" class="error-box"></div>
 
-    <div class="panel">
-      <div class="row" style="justify-content:space-between; margin-bottom:8px;">
-        <strong>Logs del Core</strong>
-        <button id="btnCopyLogs">Copiar Logs</button>
+      <div class="controls">
+        <button id="btnMoveNorth" type="button">Norte (-Y)</button>
+        <button id="btnMoveSouth" type="button">Sur (+Y)</button>
+        <button id="btnMoveWest" type="button">Oeste (-X)</button>
+        <button id="btnMoveEast" type="button">Este (+X)</button>
+        <button id="btnAttack" type="button" class="danger">Ataque (1d20 + 1d6)</button>
+        <button id="btnBrutalExec" type="button" class="danger">Ejecución Brutal + Asco</button>
+        <button id="btnSubmit" type="button" class="accent">Someter / Forcejeo</button>
+        <button id="btnWorldTick" type="button" class="accent">Avanzar Mundo</button>
+        <button id="btnFork" type="button">Clonar Rama</button>
+        <button id="btnReset" type="button">Reiniciar Seed 777</button>
+      </div>
+
+      <div class="grid-wrap">
+        <div id="localGrid" class="grid-board" aria-label="Mapa local 8x8"></div>
+        <div class="legend">
+          <div><strong>P</strong>: Operativo</div>
+          <div><strong>E</strong>: Enemigo activo</div>
+          <div><strong>V!</strong>: Náuseas / vómito</div>
+          <div><strong>T!</strong>: Aterrorizado</div>
+          <div><strong>#</strong>: Obstáculo (bloquea visión)</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="log-header">
+        <strong>Logs &amp; Eventos del Core</strong>
+        <button id="btnCopyLogs" type="button">Copiar Logs</button>
       </div>
       <pre id="logOutput"></pre>
-    </div>
-  </div>
+    </section>
+  </main>
 
   <script type="module" src="./app.js"></script>
 </body>
