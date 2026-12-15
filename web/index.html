@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Estrella del Amanecer — Chunk Campamento (RimWorld Menu)</title>
+  <title>Estrella del Amanecer — Campamento</title>
   <style>
     :root {
       --bg: #090d14;
@@ -18,7 +18,9 @@
       --ok: #34d399;
     }
 
-    * { box-sizing: border-box; }
+    * {
+      box-sizing: border-box;
+    }
 
     body {
       margin: 0;
@@ -73,7 +75,9 @@
       cursor: pointer;
     }
 
-    button:hover { border-color: var(--accent); }
+    button:hover {
+      border-color: var(--accent);
+    }
 
     .status {
       margin-top: 8px;
@@ -85,7 +89,7 @@
     .meters {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px;
       margin-top: 8px;
       font-size: 12px;
     }
@@ -103,7 +107,6 @@
       flex-wrap: wrap;
       gap: 14px;
       align-items: flex-start;
-      position: relative;
     }
 
     .grid-board {
@@ -127,19 +130,44 @@
       cursor: pointer;
     }
 
-    .cell:hover { border-color: var(--accent); }
-    .cell.selected { outline: 2px solid var(--warn); }
-    .cell.player { background: #0c4a6e; border-color: var(--accent); color: #e0f2fe; }
-    .cell.enemy { background: #450a0a; border-color: var(--danger); color: #fecaca; }
-    .cell.obstacle { background: #23272f; border-color: #3b4252; color: #cbd5e1; cursor: not-allowed; }
-    .cell.prop { border-style: dashed; border-color: var(--ok); color: #a7f3d0; }
+    .cell:hover {
+      border-color: var(--accent);
+    }
 
-    /* Menú contextual estilo RimWorld */
+    .cell.selected {
+      outline: 2px solid var(--warn);
+    }
+
+    .cell.player {
+      background: #0c4a6e;
+      border-color: var(--accent);
+      color: #e0f2fe;
+    }
+
+    .cell.enemy {
+      background: #450a0a;
+      border-color: var(--danger);
+      color: #fecaca;
+    }
+
+    .cell.obstacle {
+      background: #23272f;
+      border-color: #3b4252;
+      color: #cbd5e1;
+      cursor: not-allowed;
+    }
+
+    .cell.prop {
+      border-style: dashed;
+      border-color: var(--ok);
+      color: #a7f3d0;
+    }
+
     .context-menu {
       position: fixed;
       z-index: 50;
       min-width: 210px;
-      max-width: 270px;
+      max-width: min(280px, calc(100vw - 16px));
       background: #0e1522;
       border: 1px solid var(--accent);
       border-radius: 8px;
@@ -174,7 +202,10 @@
       border-color: var(--accent);
     }
 
-    .context-item.danger { color: #fecaca; }
+    .context-item.danger {
+      color: #fecaca;
+    }
+
     .context-item.disabled {
       opacity: 0.45;
       cursor: not-allowed;
@@ -260,6 +291,26 @@
 
   <div id="contextMenu" class="context-menu" role="menu"></div>
 
+  <script>
+    window.addEventListener("error", function (ev) {
+      var box = document.getElementById("errorBox");
+      var status = document.getElementById("statusBar");
+      if (status) status.textContent = "Error al cargar o ejecutar la vista.";
+      if (box) {
+        box.style.display = "block";
+        box.textContent = String((ev && ev.error && ev.error.stack) || ev.message || ev);
+      }
+    });
+    window.addEventListener("unhandledrejection", function (ev) {
+      var box = document.getElementById("errorBox");
+      var status = document.getElementById("statusBar");
+      if (status) status.textContent = "Promesa rechazada sin capturar.";
+      if (box) {
+        box.style.display = "block";
+        box.textContent = String((ev && ev.reason && ev.reason.stack) || ev.reason || ev);
+      }
+    });
+  </script>
   <script type="module" src="./app.js"></script>
 </body>
 </html>
