@@ -4,21 +4,26 @@ import { createInitialState } from "../core/state/schema.js";
 import { cloneState } from "../core/state/clone.js";
 import { resolveCheck } from "../core/dice/formulas.js";
 import { resolveStealthControl } from "../core/rules/stealth_control.js";
+import {
+  evaluateBrutalActionAccess,
+  stabilizeSanity,
+} from "../core/rules/sanity_disgust.js";
 import { runWorldTick } from "../core/engine/worldTick.js";
 
 const statusBar = document.getElementById("statusBar");
+const metersBar = document.getElementById("metersBar");
 const errorBox = document.getElementById("errorBox");
 const localGrid = document.getElementById("localGrid");
 const logOutput = document.getElementById("logOutput");
+const contextMenu = document.getElementById("contextMenu");
+
+let selectedCell = null;
 
 function showError(err) {
   const text = String(err?.stack || err?.message || err);
   if (errorBox) {
     errorBox.style.display = "block";
     errorBox.textContent = text;
-  }
-  if (statusBar) {
-    statusBar.textContent = "Error en la ejecución del chunk campamento.";
   }
 }
 
@@ -29,18 +34,28 @@ function clearError() {
   }
 }
 
+function closeContextMenu() {
+  selectedCell = null;
+  if (contextMenu) {
+    contextMenu.style.display = "none";
+    contextMenu.innerHTML = "";
+  }
+}
+
 window.addEventListener("error", (ev) => showError(ev.error || ev.message));
 window.addEventListener("unhandledrejection", (ev) => showError(ev.reason));
+document.addEventListener("click", (ev) => {
+  if (!contextMenu.contains(ev.target) && !localGrid.contains(ev.target)) {
+    closeContextMenu();
+    render();
+  }
+});
 
 export function createCampamentoChunk(seed = 777) {
   return createInitialState({
     seed,
     phase: "exploration",
-    worldClock: {
-      day: 1,
-      timeBlock: "dusk",
-      weather: "clear",
-    },
+    worldClock: { day: 1, timeBlock: "dusk", weather: "clear" },
     player: {
       id: "player",
       name: "Operativo",
@@ -48,8 +63,8 @@ export function createCampamentoChunk(seed = 777) {
       attributes: { FUE: 15, DES: 16, CON: 12, INT: 11, SAB: 12, CAR: 10 },
       position: { zoneId: "campamento", x: 1, y: 2 },
       hp: { current: 20, max: 20 },
-      sanity: 45,
-      insanity: 72,
+      sanity: 48,
+      insanity: 68,
       stealthState: "hidden",
       extraDice: ["1d6"],
       inventory: ["cuerda_utilitaria", "hoja_tactica"],
@@ -69,7 +84,7 @@ export function createCampamentoChunk(seed = 777) {
         ],
         interactiveProps: [
           { id: "pipe_01", type: "pipe", x: 2, y: 2 },
-          { id: "tent_cover_01", type: "tent_cover", x: 1, y: 3 },
+          { id: "tent_cover_01", type: "tent_cover", x: 1, y: 4 },
         ],
       },
       enemies: [
@@ -126,21 +141,40 @@ function createResolver() {
     nextState.meta.turn += 1;
     const t = nextState.meta.turn;
     const b = nextState.meta.branchId;
+    const access = evaluateBrutalActionAccess(nextState.player);
 
-    if (action?.type === "move") {
-      const dx = Number(action.dx) || 0;
-      const dy = Number(action.dy) || 0;
+    if (action?.type === "move_to") {
       const from = {
         x: Number(nextState.player.position.x) || 0,
         y: Number(nextState.player.position.y) || 0,
       };
-      const maxX = Math.max(0, (Number(nextState.activeZone.grid.width) || 16) - 1);
-      const maxY = Math.max(0, (Number(nextState.activeZone.grid.height) || 16) - 1);
-
+      const maxX = (Number(nextState.activeZone.grid.width) || 16) - 1;
+      const maxY = (Number(nextState.activeZone.grid.height) || 16) - 1;
       const to = {
-        x: Math.max(0, Math.min(maxX, from.x + dx)),
-        y: Math.max(0, Math.min(maxY, from.y + dy)),
+        x: Math.max(0, Math.min(maxX, Number(action.x) || 0)),
+        y: Math.max(0, Math.min(maxY, Number(action.y) || 0)),
       };
+
+      const isBlocked = (nextState.activeZone.grid.obstacles || []).some(
+        (o) => o.x === to.x && o.y === to.y
+      );
+      if (isBlocked) {
+        return {
+          nextState,
+          mechanicResult: { actionType: "move_to", success: false, noiseLevel: 0 },
+          advanceWorld: false,
+          fallbackNarration: `[T${t}][${b}] Camino bloqueado en (${to.x}, ${to.y}).`,
+        };
+      }
+
+      const dist = Math.abs(to.x - from.x) + Math.abs(to.y - from.y);
+      const stealthMode = Boolean(action.stealth);
+      if (stealthMode) {
+        nextState.player.stealthState = "hidden";
+      }
+
+      const baseNoise = stealthMode ? 1 : Math.max(2, Math.min(5, dist));
+      const noiseLevel = baseNoise + access.rollModifiers.stealthNoisePenalty;
 
       nextState.player.position.x = to.x;
       nextState.player.position.y = to.y;
@@ -148,26 +182,28 @@ function createResolver() {
       return {
         nextState,
         mechanicResult: {
-          actionType: "move",
+          actionType: "move_to",
           success: true,
           from,
           to,
-          noiseLevel: 1,
+          noiseLevel,
           evaluateDetection: true,
         },
         advanceWorld: false,
-        fallbackNarration: `[T${t}][${b}] Movimiento en [campamento] de (${from.x},${from.y}) a (${to.x},${to.y}).`,
+        fallbackNarration: `[T${t}][${b}] Desplazamiento a (${to.x}, ${to.y}).`,
       };
     }
 
     if (action?.type === "attack") {
-      const target = nextState.activeZone.enemies.find((e) => e.alive && !e.captured);
+      const target = nextState.activeZone.enemies.find(
+        (e) => e.alive && !e.captured && e.id === action.targetEnemyId
+      );
       if (!target) {
         return {
           nextState,
           mechanicResult: { actionType: "attack", success: false, noiseLevel: 0 },
           advanceWorld: false,
-          fallbackNarration: `[T${t}][${b}] Sin objetivos activos en [campamento].`,
+          fallbackNarration: `[T${t}][${b}] Objetivo no válido.`,
         };
       }
 
@@ -175,6 +211,7 @@ function createResolver() {
         abilityScore: nextState.player.attributes.DES,
         proficiencyBonus: 2,
         proficient: true,
+        circumstanceMod: access.rollModifiers.precisionMod,
         dc: target.stats.armorClass,
         extraDice: nextState.player.extraDice,
       });
@@ -190,25 +227,28 @@ function createResolver() {
           actionType: "attack",
           success: check.success,
           damage: dmg,
-          noiseLevel: 6,
+          noiseLevel: 6 + access.rollModifiers.stealthNoisePenalty,
           evaluateDetection: true,
         },
         advanceWorld: false,
-        fallbackNarration: `[T${t}][${b}] Ataque contra ${target.name}: ${dmg} de daño.`,
+        fallbackNarration: `[T${t}][${b}] Ataque a ${target.name}: ${dmg} de daño.`,
       };
     }
 
     if (action?.type === "stealth_control") {
-      const target = nextState.activeZone.enemies.find((e) => e.alive && !e.captured);
       const out = resolveStealthControl(nextState, roller, {
         mode: action.mode,
-        targetEnemyId: target?.id ?? null,
-        propId: "pipe_01",
+        targetEnemyId: action.targetEnemyId ?? null,
+        propId: action.propId ?? null,
         chainCount: action.mode === "brutal_execution" ? 2 : 1,
         brutality: 90,
         witnessRadius: 8,
         baseDc: 13,
       });
+
+      if (out.brutalDisgustOptions) {
+        out.brutalDisgustOptions.actionExecuted = out.success;
+      }
 
       return {
         nextState: out.nextState,
@@ -216,12 +256,43 @@ function createResolver() {
           actionType: "stealth_control",
           success: out.success,
           reason: out.reason,
-          noiseLevel: out.noiseLevel,
+          noiseLevel: out.noiseLevel + access.rollModifiers.stealthNoisePenalty,
           evaluateDetection: true,
           brutalDisgustOptions: out.brutalDisgustOptions,
         },
         advanceWorld: false,
         fallbackNarration: `[T${t}][${b}] ${action.mode}: ${out.reason}.`,
+      };
+    }
+
+    if (action?.type === "stabilize") {
+      const res = stabilizeSanity(nextState, { sanityGain: 6, insanityDecay: 5 });
+      return {
+        nextState: res.nextState,
+        mechanicResult: {
+          actionType: "stabilize",
+          success: true,
+          noiseLevel: 0,
+          evaluateDetection: true,
+        },
+        advanceWorld: false,
+        fallbackNarration: `[T${t}][${b}] Respiración y control mental aplicados.`,
+      };
+    }
+
+    if (action?.type === "use_prop") {
+      nextState.player.stealthState = "hidden";
+      return {
+        nextState,
+        mechanicResult: {
+          actionType: "use_prop",
+          success: true,
+          propId: action.propId,
+          noiseLevel: 0,
+          evaluateDetection: true,
+        },
+        advanceWorld: false,
+        fallbackNarration: `[T${t}][${b}] Cobertura / prop [${action.propId}] aprovechado.`,
       };
     }
 
@@ -243,7 +314,7 @@ function createResolver() {
       nextState,
       mechanicResult: { actionType: action?.type ?? "noop", success: true, noiseLevel: 0 },
       advanceWorld: false,
-      fallbackNarration: `[T${t}][${b}] Acción resuelta en [campamento].`,
+      fallbackNarration: `[T${t}][${b}] Acción resuelta.`,
     };
   };
 }
@@ -256,23 +327,136 @@ let core = createGameCore({
   worldTickFn: runWorldTick,
 });
 
+function openRimWorldContextMenu(clientX, clientY, cellInfo) {
+  const s = core.getState();
+  const access = evaluateBrutalActionAccess(s.player);
+  contextMenu.innerHTML = "";
+
+  const title = document.createElement("div");
+  title.className = "context-title";
+  title.textContent = `Celda (${cellInfo.x}, ${cellInfo.y}) — ${cellInfo.label}`;
+  contextMenu.appendChild(title);
+
+  const items = [];
+
+  if (cellInfo.isObstacle) {
+    items.push({ label: "Muro / Obstáculo (bloquea paso)", disabled: true });
+  } else if (cellInfo.enemy) {
+    const e = cellInfo.enemy;
+    const propHere = (s.activeZone.grid.interactiveProps || []).find(
+      (pr) => pr.x === e.position.x && pr.y === e.position.y
+    );
+
+    items.push({
+      label: `Atacar a ${e.name} (HP ${e.hp.current}/${e.hp.max})`,
+      danger: true,
+      action: { type: "attack", targetEnemyId: e.id },
+    });
+    items.push({
+      label: `Ejecución sigilosa (${e.name})`,
+      action: {
+        type: "stealth_control",
+        mode: "stealth_execution",
+        targetEnemyId: e.id,
+        propId: propHere?.id ?? null,
+      },
+    });
+    items.push({
+      label: access.allowed
+        ? `Ejecución brutal + Asco (Cadena x${access.maxChain})`
+        : `Ejecución brutal (Requiere Insanidad >= 50)`,
+      danger: true,
+      disabled: !access.allowed,
+      action: {
+        type: "stealth_control",
+        mode: "brutal_execution",
+        targetEnemyId: e.id,
+        propId: propHere?.id ?? null,
+      },
+    });
+    items.push({
+      label: `Someter / Forcejeo (${e.name})`,
+      action: {
+        type: "stealth_control",
+        mode: "grapple_submit",
+        targetEnemyId: e.id,
+      },
+    });
+  } else {
+    if (!cellInfo.isPlayer) {
+      items.push({
+        label: `Moverse en sigilo a (${cellInfo.x}, ${cellInfo.y})`,
+        action: { type: "move_to", x: cellInfo.x, y: cellInfo.y, stealth: true },
+      });
+      items.push({
+        label: `Avanzar rápido a (${cellInfo.x}, ${cellInfo.y})`,
+        action: { type: "move_to", x: cellInfo.x, y: cellInfo.y, stealth: false },
+      });
+    }
+    if (cellInfo.prop) {
+      items.push({
+        label: `Usar prop [${cellInfo.prop.id}] (ocultarse)`,
+        action: { type: "use_prop", propId: cellInfo.prop.id },
+      });
+    }
+  }
+
+  for (const item of items) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "context-item";
+    if (item.danger) btn.classList.add("danger");
+    if (item.disabled) btn.classList.add("disabled");
+    btn.textContent = item.label;
+
+    if (!item.disabled && item.action) {
+      btn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        closeContextMenu();
+        try {
+          await core.step(item.action);
+          render();
+        } catch (err) {
+          showError(err);
+        }
+      });
+    }
+    contextMenu.appendChild(btn);
+  }
+
+  contextMenu.style.display = "flex";
+  const maxLeft = Math.max(8, window.innerWidth - 260);
+  const maxTop = Math.max(8, window.innerHeight - 220);
+  contextMenu.style.left = `${Math.min(clientX + 6, maxLeft)}px`;
+  contextMenu.style.top = `${Math.min(clientY + 6, maxTop)}px`;
+}
+
 function render() {
   clearError();
   const s = core.getState();
   const p = s.player;
+  const access = evaluateBrutalActionAccess(p);
   const enemiesAlive = s.activeZone.enemies.filter((e) => e.alive && !e.captured);
 
   statusBar.textContent =
-    `Chunk: ${s.activeZone.id} | Rama: ${s.meta.branchId} | Turno: ${s.meta.turn} | Fase: ${s.meta.phase} | ` +
-    `Pos: (X:${p.position.x}, Y:${p.position.y}) | HP: ${p.hp.current}/${p.hp.max} | ` +
-    `Insanidad: ${p.insanity} | Sigilo: ${p.stealthState} | Enemigos activos: ${enemiesAlive.length} | ` +
-    `Rumores/Eventos: ${s.pendingRumorsAndEvents.length}`;
+    `Chunk: ${s.activeZone.id} | Rama: ${s.meta.branchId} | Turno: ${s.meta.turn} | ` +
+    `Pos: (${p.position.x}, ${p.position.y}) | HP: ${p.hp.current}/${p.hp.max} | Enemigos: ${enemiesAlive.length}`;
+
+  metersBar.innerHTML =
+    `<span class="pill">Sanidad: <strong>${p.sanity}/100</strong></span>` +
+    `<span class="pill">Insanidad: <strong>${p.insanity}/100</strong></span>` +
+    `<span class="pill">Estado mental: <strong>${access.mentalState}</strong></span>` +
+    `<span class="pill">Sigilo: <strong>${p.stealthState}</strong></span>` +
+    `<span class="pill">Eventos lejanos: <strong>${s.pendingRumorsAndEvents.length}</strong></span>`;
 
   const viewSize = 8;
   const startX = Math.max(0, p.position.x - 3);
   const startY = Math.max(0, p.position.y - 3);
   const obstacles = new Set(
     (s.activeZone.grid.obstacles || []).map((o) => `${o.x},${o.y}`)
+  );
+  const propsMap = new Map(
+    (s.activeZone.grid.interactiveProps || []).map((pr) => [`${pr.x},${pr.y}`, pr])
   );
 
   localGrid.innerHTML = "";
@@ -284,10 +468,17 @@ function render() {
       const isPlayer = p.position.x === x && p.position.y === y;
       const enemyHere = enemiesAlive.find((e) => e.position.x === x && e.position.y === y);
       const isObs = obstacles.has(`${x},${y}`);
+      const propHere = propsMap.get(`${x},${y}`) ?? null;
 
+      if (selectedCell && selectedCell.x === x && selectedCell.y === y) {
+        cell.classList.add("selected");
+      }
+
+      let label = "Suelo";
       if (isPlayer) {
         cell.classList.add("player");
         cell.textContent = "P";
+        label = "Operativo";
       } else if (enemyHere) {
         cell.classList.add("enemy");
         cell.textContent = enemyHere.conditions.includes("aterrorizado")
@@ -295,12 +486,34 @@ function render() {
           : enemyHere.conditions.includes("nauseas_vomito")
           ? "V!"
           : "E";
+        label = enemyHere.name;
       } else if (isObs) {
         cell.classList.add("obstacle");
         cell.textContent = "#";
+        label = "Obstáculo";
+      } else if (propHere) {
+        cell.classList.add("prop");
+        cell.textContent = "*";
+        label = `Prop (${propHere.id})`;
       } else {
         cell.textContent = "·";
       }
+
+      cell.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        selectedCell = { x, y };
+        render();
+        openRimWorldContextMenu(ev.clientX, ev.clientY, {
+          x,
+          y,
+          label,
+          isPlayer,
+          isObstacle: isObs,
+          enemy: enemyHere ?? null,
+          prop: propHere,
+        });
+      });
+
       localGrid.appendChild(cell);
     }
   }
@@ -309,7 +522,7 @@ function render() {
     s.pendingRumorsAndEvents.length > 0
       ? `\n--- Eventos Lejanos (${s.pendingRumorsAndEvents.length}) ---\n` +
         s.pendingRumorsAndEvents
-          .slice(-6)
+          .slice(-5)
           .map((ev) => `[${ev.regionId}] ${ev.type} (sev:${ev.severity}, tension:${ev.tension})`)
           .join("\n")
       : "";
@@ -317,16 +530,13 @@ function render() {
   logOutput.textContent = `${core.exportLogs("text")}${eventsSummary}`;
 }
 
-function bindStep(id, actionOrFn) {
+function bindGlobal(id, fn) {
   const el = document.getElementById(id);
   if (!el) return;
   el.addEventListener("click", async () => {
+    closeContextMenu();
     try {
-      if (typeof actionOrFn === "function") {
-        actionOrFn();
-      } else {
-        await core.step(actionOrFn);
-      }
+      await fn();
       render();
     } catch (err) {
       showError(err);
@@ -334,21 +544,13 @@ function bindStep(id, actionOrFn) {
   });
 }
 
-bindStep("btnMoveNorth", { type: "move", dx: 0, dy: -1 });
-bindStep("btnMoveSouth", { type: "move", dx: 0, dy: 1 });
-bindStep("btnMoveWest", { type: "move", dx: -1, dy: 0 });
-bindStep("btnMoveEast", { type: "move", dx: 1, dy: 0 });
-bindStep("btnAttack", { type: "attack" });
-bindStep("btnBrutalExec", { type: "stealth_control", mode: "brutal_execution" });
-bindStep("btnSubmit", { type: "stealth_control", mode: "grapple_submit" });
-bindStep("btnWorldTick", { type: "world_tick" });
-
-bindStep("btnFork", () => {
+bindGlobal("btnStabilize", () => core.step({ type: "stabilize" }));
+bindGlobal("btnWorldTick", () => core.step({ type: "world_tick" }));
+bindGlobal("btnFork", () => {
   branchCounter += 1;
   core = core.forkBranch(`rama_${branchCounter}`);
 });
-
-bindStep("btnReset", () => {
+bindGlobal("btnReset", () => {
   branchCounter = 1;
   core = createGameCore({
     seed: 777,
@@ -361,18 +563,10 @@ bindStep("btnReset", () => {
 const copyBtn = document.getElementById("btnCopyLogs");
 if (copyBtn) {
   copyBtn.addEventListener("click", async () => {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(logOutput.textContent || "");
-      }
-    } catch (err) {
-      showError(err);
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(logOutput.textContent || "");
     }
   });
 }
 
-try {
-  render();
-} catch (err) {
-  showError(err);
-}
+render();
