@@ -7,26 +7,30 @@ import { resolveStealthControl } from "../core/rules/stealth_control.js";
 import { runWorldTick } from "../core/engine/worldTick.js";
 
 const statusBar = document.getElementById("statusBar");
+const errorBox = document.getElementById("errorBox");
 const localGrid = document.getElementById("localGrid");
 const logOutput = document.getElementById("logOutput");
 
-function showFatalError(err) {
-  const msg = String(err?.stack || err?.message || err);
-  if (statusBar) {
-    statusBar.textContent = "Error al cargar/ejecutar el runner del chunk campamento.";
+function showError(err) {
+  const text = String(err?.stack || err?.message || err);
+  if (errorBox) {
+    errorBox.style.display = "block";
+    errorBox.textContent = text;
   }
-  if (logOutput) {
-    logOutput.textContent = msg;
+  if (statusBar) {
+    statusBar.textContent = "Error en la ejecución del chunk campamento.";
   }
 }
 
-window.addEventListener("error", (ev) => {
-  showFatalError(ev.error || ev.message);
-});
+function clearError() {
+  if (errorBox) {
+    errorBox.style.display = "none";
+    errorBox.textContent = "";
+  }
+}
 
-window.addEventListener("unhandledrejection", (ev) => {
-  showFatalError(ev.reason);
-});
+window.addEventListener("error", (ev) => showError(ev.error || ev.message));
+window.addEventListener("unhandledrejection", (ev) => showError(ev.reason));
 
 export function createCampamentoChunk(seed = 777) {
   return createInitialState({
@@ -126,11 +130,18 @@ function createResolver() {
     if (action?.type === "move") {
       const dx = Number(action.dx) || 0;
       const dy = Number(action.dy) || 0;
-      const from = { x: nextState.player.position.x, y: nextState.player.position.y };
-      const to = {
-        x: Math.max(0, Math.min(nextState.activeZone.grid.width - 1, from.x + dx)),
-        y: Math.max(0, Math.min(nextState.activeZone.grid.height - 1, from.y + dy)),
+      const from = {
+        x: Number(nextState.player.position.x) || 0,
+        y: Number(nextState.player.position.y) || 0,
       };
+      const maxX = Math.max(0, (Number(nextState.activeZone.grid.width) || 16) - 1);
+      const maxY = Math.max(0, (Number(nextState.activeZone.grid.height) || 16) - 1);
+
+      const to = {
+        x: Math.max(0, Math.min(maxX, from.x + dx)),
+        y: Math.max(0, Math.min(maxY, from.y + dy)),
+      };
+
       nextState.player.position.x = to.x;
       nextState.player.position.y = to.y;
 
@@ -139,11 +150,13 @@ function createResolver() {
         mechanicResult: {
           actionType: "move",
           success: true,
+          from,
+          to,
           noiseLevel: 1,
           evaluateDetection: true,
         },
         advanceWorld: false,
-        fallbackNarration: `[T${t}][${b}] Movimiento en [campamento] a (${to.x}, ${to.y}).`,
+        fallbackNarration: `[T${t}][${b}] Movimiento en [campamento] de (${from.x},${from.y}) a (${to.x},${to.y}).`,
       };
     }
 
@@ -243,30 +256,15 @@ let core = createGameCore({
   worldTickFn: runWorldTick,
 });
 
-function ensureWorldTickButton() {
-  if (document.getElementById("btnWorldTick")) return;
-  const row = document.querySelector(".row");
-  const forkBtn = document.getElementById("btnFork");
-  if (!row) return;
-  const btn = document.createElement("button");
-  btn.id = "btnWorldTick";
-  btn.textContent = "Avanzar Mundo";
-  btn.addEventListener("click", async () => {
-    await core.step({ type: "world_tick" });
-    render();
-  });
-  row.insertBefore(btn, forkBtn || null);
-}
-
 function render() {
-  ensureWorldTickButton();
+  clearError();
   const s = core.getState();
   const p = s.player;
   const enemiesAlive = s.activeZone.enemies.filter((e) => e.alive && !e.captured);
 
   statusBar.textContent =
     `Chunk: ${s.activeZone.id} | Rama: ${s.meta.branchId} | Turno: ${s.meta.turn} | Fase: ${s.meta.phase} | ` +
-    `Pos: (${p.position.x}, ${p.position.y}) | HP: ${p.hp.current}/${p.hp.max} | ` +
+    `Pos: (X:${p.position.x}, Y:${p.position.y}) | HP: ${p.hp.current}/${p.hp.max} | ` +
     `Insanidad: ${p.insanity} | Sigilo: ${p.stealthState} | Enemigos activos: ${enemiesAlive.length} | ` +
     `Rumores/Eventos: ${s.pendingRumorsAndEvents.length}`;
 
@@ -319,43 +317,38 @@ function render() {
   logOutput.textContent = `${core.exportLogs("text")}${eventsSummary}`;
 }
 
-function bindClick(id, handler) {
+function bindStep(id, actionOrFn) {
   const el = document.getElementById(id);
-  if (el) el.addEventListener("click", handler);
+  if (!el) return;
+  el.addEventListener("click", async () => {
+    try {
+      if (typeof actionOrFn === "function") {
+        actionOrFn();
+      } else {
+        await core.step(actionOrFn);
+      }
+      render();
+    } catch (err) {
+      showError(err);
+    }
+  });
 }
 
-bindClick("btnMoveEast", async () => {
-  await core.step({ type: "move", dx: 1, dy: 0 });
-  render();
-});
+bindStep("btnMoveNorth", { type: "move", dx: 0, dy: -1 });
+bindStep("btnMoveSouth", { type: "move", dx: 0, dy: 1 });
+bindStep("btnMoveWest", { type: "move", dx: -1, dy: 0 });
+bindStep("btnMoveEast", { type: "move", dx: 1, dy: 0 });
+bindStep("btnAttack", { type: "attack" });
+bindStep("btnBrutalExec", { type: "stealth_control", mode: "brutal_execution" });
+bindStep("btnSubmit", { type: "stealth_control", mode: "grapple_submit" });
+bindStep("btnWorldTick", { type: "world_tick" });
 
-bindClick("btnMoveNorth", async () => {
-  await core.step({ type: "move", dx: 0, dy: -1 });
-  render();
-});
-
-bindClick("btnAttack", async () => {
-  await core.step({ type: "attack" });
-  render();
-});
-
-bindClick("btnBrutalExec", async () => {
-  await core.step({ type: "stealth_control", mode: "brutal_execution" });
-  render();
-});
-
-bindClick("btnSubmit", async () => {
-  await core.step({ type: "stealth_control", mode: "grapple_submit" });
-  render();
-});
-
-bindClick("btnFork", () => {
+bindStep("btnFork", () => {
   branchCounter += 1;
   core = core.forkBranch(`rama_${branchCounter}`);
-  render();
 });
 
-bindClick("btnReset", () => {
+bindStep("btnReset", () => {
   branchCounter = 1;
   core = createGameCore({
     seed: 777,
@@ -363,17 +356,23 @@ bindClick("btnReset", () => {
     resolverFn: createResolver(),
     worldTickFn: runWorldTick,
   });
-  render();
 });
 
-bindClick("btnCopyLogs", async () => {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(logOutput.textContent || "");
-  }
-});
+const copyBtn = document.getElementById("btnCopyLogs");
+if (copyBtn) {
+  copyBtn.addEventListener("click", async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(logOutput.textContent || "");
+      }
+    } catch (err) {
+      showError(err);
+    }
+  });
+}
 
 try {
   render();
 } catch (err) {
-  showFatalError(err);
+  showError(err);
 }
