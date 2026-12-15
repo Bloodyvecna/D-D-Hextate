@@ -11,9 +11,9 @@ function manhattanDistance(a, b) {
 }
 
 /**
- * Evalua que acciones brutales puede ejecutar el jugador segun su insanidad y sanidad.
+ * Evalua el acceso a ejecuciones brutales y cadenas segun insanidad y sanidad.
  */
-export function evaluateBrutalActionAccess(player, options = {}) {
+export function evaluateInsanityAccess(player, options = {}) {
   const insanity = clamp(Number(player?.insanity) || 0, 0, 100);
   const sanity = clamp(Number(player?.sanity) || 0, 0, 100);
   const requestedChain = Math.max(1, Number(options.chainCount) || 1);
@@ -50,8 +50,10 @@ export function evaluateBrutalActionAccess(player, options = {}) {
   };
 }
 
+export const evaluateBrutalActionAccess = evaluateInsanityAccess;
+
 /**
- * Recupera o estabiliza sanidad de forma controlada (ej. descanso o tick tranquilo).
+ * Estabiliza sanidad y reduce insanidad gradualmente (descanso o tick tranquilo).
  */
 export function stabilizeSanity(state, options = {}) {
   const nextState = cloneState(state);
@@ -74,7 +76,7 @@ export function stabilizeSanity(state, options = {}) {
  */
 export function resolveDisgustForWitnesses(state, roller, options = {}) {
   const nextState = cloneState(state);
-  const access = evaluateBrutalActionAccess(nextState.player, options);
+  const access = evaluateInsanityAccess(nextState.player, options);
 
   if (options.actionExecuted === false || !access.allowed) {
     return {
@@ -111,6 +113,10 @@ export function resolveDisgustForWitnesses(state, roller, options = {}) {
     const seesEvent = hasLineOfSight(enemy.position, origin, obstacles);
     if (!seesEvent) {
       continue;
+    }
+
+    if (!Array.isArray(enemy.conditions)) {
+      enemy.conditions = [];
     }
 
     const nerveMod = Number(enemy.stats?.nerveMod) || 0;
@@ -172,7 +178,7 @@ export function resolveDisgustForWitnesses(state, roller, options = {}) {
 
   return {
     nextState,
-    access: evaluateBrutalActionAccess(nextState.player, options),
+    access: evaluateInsanityAccess(nextState.player, options),
     disgustChecks,
     triggeredVomiting,
     triggeredTerror,
