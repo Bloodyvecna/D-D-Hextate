@@ -5,10 +5,6 @@ function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
-/**
- * Simula el avance probabilistico de regiones lejanas sin instanciar
- * cuadrillas ni entidades detalladas fuera del sector activo del jugador.
- */
 export function runWorldTick(state, roller, options = {}) {
   const nextState = cloneState(state);
   const ticks = Math.max(1, Number(options.ticks) || 1);
