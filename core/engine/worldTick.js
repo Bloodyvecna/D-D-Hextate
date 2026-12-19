@@ -5,6 +5,53 @@ function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
+function deriveTensionBand(tension) {
+  if (tension >= 20) return "critical";
+  if (tension >= 13) return "high";
+  if (tension >= 6) return "medium";
+  return "low";
+}
+
+function pickFromPool(pool, roller, fallback) {
+  if (!Array.isArray(pool) || pool.length === 0) return fallback;
+  const idx = roller ? (roller.rollDie(pool.length) - 1) : 0;
+  return pool[clamp(idx, 0, pool.length - 1)] ?? fallback;
+}
+
+const DEFAULT_POOLS = {
+  low: [
+    "street_brawl",
+    "faction_rumor",
+    "minor_skirmish",
+    "bar_scuffle",
+    "theft_report",
+  ],
+  medium: [
+    "gang_riot",
+    "zone_dispute",
+    "supply_shortage",
+    "patrol_clash",
+    "black_market_heat",
+    "quarantine_check",
+  ],
+  high: [
+    "armed_clashes",
+    "district_lockdown",
+    "blockade_crisis",
+    "ambush_wave",
+    "power_outage",
+  ],
+  echo: [
+    "aftershock_skirmish",
+    "stray_shots_rumor",
+    "scavenger_dispute",
+  ],
+};
+
+/**
+ * Simula regiones fuera de vista con descarga progresiva desde High -> Low,
+ * cooldown entre cargas y eventos escalonados (raid reservado a caso grave 20).
+ */
 export function runWorldTick(state, roller, options = {}) {
   const nextState = cloneState(state);
   const ticks = Math.max(1, Number(options.ticks) || 1);
@@ -23,53 +70,127 @@ export function runWorldTick(state, roller, options = {}) {
     }
 
     const region = cloneState(rawRegion);
-    region.tension = clamp(Number(region.tension) || 1, 0, 10);
+    const minTension = clamp(
+      typeof region.minTension === "number" ? region.minTension : 1,
+      0,
+      5
+    );
+    const cooldownDuration = Math.max(
+      1,
+      Number(options.cooldownTurns ?? region.cooldownDuration) || 4
+    );
+    const dischargeStep = Math.max(
+      0.5,
+      Number(options.dischargeStep ?? region.dischargeStep) || 2.5
+    );
+
+    region.tension = clamp(Number(region.tension) || minTension, minTension, 20);
+    region.cooldownTurns = Math.max(0, Number(region.cooldownTurns) || 0);
+    region.dischargeActive = Boolean(region.dischargeActive);
     region.eventChance = clamp(
-      typeof region.eventChance === "number" ? region.eventChance : 0.25,
+      typeof region.eventChance === "number" ? region.eventChance : 0.35,
       0,
       1
     );
 
-    const possibleEvents =
-      Array.isArray(region.eventPool) && region.eventPool.length > 0
-        ? region.eventPool
-        : ["patrol_shift", "supply_raid", "faction_rumor", "unrest_spike"];
+    const lowPool = region.lowEvents || DEFAULT_POOLS.low;
+    const mediumPool = region.mediumEvents || DEFAULT_POOLS.medium;
+    const highPool = region.highEvents || DEFAULT_POOLS.high;
+    const echoPool = region.echoEvents || DEFAULT_POOLS.echo;
 
     let triggeredInRegion = 0;
 
     for (let t = 0; t < ticks; t += 1) {
-      const tensionBonus = region.tension * 0.03;
-      const effectiveChance = clamp(region.eventChance + tensionBonus, 0, 0.95);
-      const roll = roller ? roller.rollDie(100) / 100 : 0.5;
+      const prevBand = deriveTensionBand(region.tension);
 
-      if (roll <= effectiveChance) {
-        const pickIndex = roller
-          ? (roller.rollDie(possibleEvents.length) - 1)
-          : 0;
-        const eventKind = possibleEvents[pickIndex] ?? "distant_rumor";
-        const severity = clamp(
-          Math.round(region.tension / 2) + (roll <= effectiveChance * 0.35 ? 1 : 0),
-          1,
-          5
-        );
+      if (region.dischargeActive || region.cooldownTurns > 0) {
+        if (region.cooldownTurns > 0) {
+          region.cooldownTurns -= 1;
+        }
 
-        region.tension = clamp(region.tension + (severity >= 3 ? 1 : 0), 0, 10);
+        region.tension = clamp(region.tension - dischargeStep, minTension, 20);
+        const nextBand = deriveTensionBand(region.tension);
+
+        if (nextBand === "low" && region.cooldownTurns === 0) {
+          region.dischargeActive = false;
+        }
+
+        const echoRoll = roller ? roller.rollDie(20) : 10;
+        if (echoRoll >= 16 && nextBand !== "low") {
+          const echoType = pickFromPool(echoPool, roller, "aftershock_skirmish");
+          triggeredInRegion += 1;
+          events.push({
+            id: `evt_${currentTurn}_${regionId}_${events.length + 1}`,
+            regionId,
+            type: echoType,
+            severity: 1,
+            roll20: echoRoll,
+            tension: Number(region.tension.toFixed(2)),
+            band: nextBand,
+            cooldownTurns: region.cooldownTurns,
+            turn: currentTurn,
+            day: currentDay,
+            timeBlock: currentTimeBlock,
+          });
+        }
+
+        region.status = nextBand;
+        continue;
+      }
+
+      const chanceBonus = (region.tension / 20) * 0.25;
+      const effectiveChance = clamp(region.eventChance + chanceBonus, 0, 0.9);
+      const chanceRoll = roller ? roller.rollDie(100) / 100 : 0.5;
+
+      if (chanceRoll <= effectiveChance) {
+        const d20 = roller ? roller.rollDie(20) : 10;
+        const pressureRoll = clamp(d20 + Math.floor(region.tension / 5), 1, 20);
+
+        let eventType;
+        let severity;
+
+        if (pressureRoll >= 20) {
+          eventType = region.raidEvent || "full_raid";
+          severity = 5;
+          region.tension = 20;
+          region.dischargeActive = true;
+          region.cooldownTurns = cooldownDuration;
+        } else if (pressureRoll >= 15 || prevBand === "high") {
+          eventType = pickFromPool(highPool, roller, "armed_clashes");
+          severity = 4;
+          region.tension = clamp(region.tension + 3, minTension, 19);
+          region.dischargeActive = true;
+          region.cooldownTurns = cooldownDuration;
+        } else if (pressureRoll >= 9) {
+          eventType = pickFromPool(mediumPool, roller, "zone_dispute");
+          severity = 2;
+          region.tension = clamp(region.tension + 2, minTension, 19);
+        } else {
+          eventType = pickFromPool(lowPool, roller, "street_brawl");
+          severity = 1;
+          region.tension = clamp(region.tension + 1, minTension, 19);
+        }
+
+        region.status = deriveTensionBand(region.tension);
         triggeredInRegion += 1;
 
         events.push({
           id: `evt_${currentTurn}_${regionId}_${events.length + 1}`,
           regionId,
-          type: eventKind,
+          type: eventType,
           severity,
-          tension: region.tension,
+          roll20: d20,
+          pressureRoll,
+          tension: Number(region.tension.toFixed(2)),
+          band: region.status,
+          cooldownTurns: region.cooldownTurns,
           turn: currentTurn,
           day: currentDay,
           timeBlock: currentTimeBlock,
-          roll: Number(roll.toFixed(3)),
-          chance: Number(effectiveChance.toFixed(3)),
         });
       } else {
-        region.tension = clamp(region.tension - 0.25, 0, 10);
+        region.tension = clamp(region.tension - 0.5, minTension, 20);
+        region.status = deriveTensionBand(region.tension);
       }
     }
 
@@ -79,6 +200,9 @@ export function runWorldTick(state, roller, options = {}) {
     regionUpdates.push({
       regionId,
       tension: Number(region.tension.toFixed(2)),
+      band: region.status,
+      cooldownTurns: region.cooldownTurns,
+      dischargeActive: region.dischargeActive,
       triggeredEvents: triggeredInRegion,
     });
   }
