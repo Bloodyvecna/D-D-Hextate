@@ -43,6 +43,7 @@ async function boot() {
     { resolveStealthControl },
     { evaluateInsanityAccess, resolveDisgustForWitnesses, stabilizeSanity },
     { runWorldTick },
+    { createRng },
     { createAutoTestLogger, runAutoTests },
   ] = await Promise.all([
     import("../core/index.js"),
@@ -52,17 +53,19 @@ async function boot() {
     import("../core/rules/stealth_control.js"),
     import("../core/rules/sanity_disgust.js"),
     import("../core/engine/worldTick.js"),
+    import("../core/dice/rng.js"),
     import("../core/engine/autotest_logger.js"),
   ]);
 
   let selectedCell = null;
   let branchCounter = 1;
   let lastTestReport = "";
+  let lastSeenCoreLogCount = 0;
 
   const logger = createAutoTestLogger({
     branchId: "main",
     source: "web_terminal",
-    maxEntries: 1200,
+    maxEntries: 2000,
   });
 
   function createCampamentoChunk(seed = 777) {
@@ -258,8 +261,14 @@ async function boot() {
 
   function syncCoreLogsToLogger() {
     const s = core.getState();
-    const recent = (s.logs || []).slice(-3);
-    for (const item of recent) {
+    const logs = s.logs || [];
+    if (logs.length < lastSeenCoreLogCount) {
+      lastSeenCoreLogCount = 0;
+    }
+    const fresh = logs.slice(lastSeenCoreLogCount);
+    lastSeenCoreLogCount = logs.length;
+
+    for (const item of fresh) {
       logger.record({
         turn: s.meta.turn,
         branchId: s.meta.branchId,
@@ -271,12 +280,14 @@ async function boot() {
     }
   }
 
-  async function triggerAutotest(seeds = [777, 1337], worldTicksCount = 18) {
+  async function triggerAutotest(seeds = [777, 1337], worldTicksCount = 18, branchTries = []) {
     const s = core.getState();
     const res = await runAutoTests({
       logger,
+      rngFactory: createRng,
       seeds,
       worldTicksCount,
+      branchTries,
       evaluateInsanityAccess,
       resolveDisgustForWitnesses,
       runWorldTick,
@@ -284,7 +295,10 @@ async function boot() {
       createInitialState,
       resolverFn: createResolver(),
     });
-    lastTestReport = res.reportText;
+    const branchSummary = (res.branchReports || [])
+      .map((br) => `${br.name}: ${br.branches.map((x) => `${x.branchId}(T${x.turn},N:${x.tensionNorth})`).join(" vs ")}`)
+      .join(" | ");
+    lastTestReport = branchSummary ? `${res.reportText}\nRamas: ${branchSummary}` : res.reportText;
     testBadge.textContent = res.ok
       ? `PASS ${res.summary.passed}/${res.summary.total}`
       : `FAIL ${res.summary.failed}/${res.summary.total}`;
@@ -294,7 +308,7 @@ async function boot() {
       branchId: s.meta.branchId,
       tag: "autotest_summary",
       level: res.ok ? "INFO" : "ERROR",
-      message: res.reportText.replace(/\n/g, " | "),
+      message: lastTestReport.replace(/\n/g, " | "),
     });
     render();
   }
@@ -380,26 +394,48 @@ async function boot() {
     const trimmed = String(raw || "").trim();
     if (!trimmed) return;
 
-    if (trimmed === "clear") {
+    const parts = trimmed.split(/\s+/);
+    const cmd = (parts[0] || "").toLowerCase();
+
+    if (cmd === "clear") {
       logger.clear();
       lastTestReport = "";
+      lastSeenCoreLogCount = 0;
       testBadge.textContent = "Sin pruebas";
       testBadge.className = "pill";
       render();
       return;
     }
 
-    if (trimmed === "export_json") {
+    if (cmd === "export_json") {
       const jsonStr = JSON.stringify(logger.exportJson(), null, 2);
       downloadTextFile("autolog_luci3.json", jsonStr, "application/json");
       return;
     }
 
-    if (trimmed.startsWith("autotest")) {
-      const parts = trimmed.split(/\s+/);
+    if (cmd === "autotest" || cmd === "try") {
       const seeds = (parts[1] || "777,1337").split(",").map((n) => Number(n) || 777);
       const ticks = Number(parts[2]) || 18;
-      await triggerAutotest(seeds, ticks);
+      await triggerAutotest(seeds, ticks, []);
+      return;
+    }
+
+    if (cmd === "branch_try") {
+      const seed = Number(parts[1]) || 777;
+      const baseTicks = Math.max(1, Number(parts[2]) || 2);
+      const ticksA = Math.max(1, Number(parts[3]) || 4);
+      const ticksB = Math.max(1, Number(parts[4]) || 4);
+      await triggerAutotest([seed], 18, [
+        {
+          name: `fork_compare_${seed}`,
+          seed,
+          baseActions: [{ type: "world_tick", ticks: baseTicks }],
+          branches: [
+            { branchId: "rama_A_escalada", actions: [{ type: "world_tick", ticks: ticksA }] },
+            { branchId: "rama_B_calma", actions: [{ type: "stabilize" }, { type: "world_tick", ticks: ticksB }] },
+          ],
+        },
+      ]);
       return;
     }
 
@@ -407,7 +443,7 @@ async function boot() {
     if (trimmed.startsWith("{")) {
       action = JSON.parse(trimmed);
     } else {
-      const [cmd, a, b] = trimmed.split(/\s+/);
+      const [, a, b] = parts;
       if (cmd === "move") action = { type: "move_to", x: Number(a), y: Number(b), stealth: true };
       else if (cmd === "attack") action = { type: "attack", targetEnemyId: a || "guard_camp_01" };
       else if (cmd === "brutal") action = { type: "stealth_control", mode: "brutal_execution", targetEnemyId: a || "guard_camp_01" };
@@ -416,11 +452,12 @@ async function boot() {
       else if (cmd === "fork") {
         branchCounter += 1;
         core = core.forkBranch(a || `rama_${branchCounter}`);
+        lastSeenCoreLogCount = (core.getState().logs || []).length;
         logger.record({ branchId: core.getState().meta.branchId, tag: "branch", message: "Rama clonada desde terminal" });
         render();
         return;
       } else {
-        throw new Error(`Comando no reconocido: ${cmd}`);
+        throw new Error(`Comando no reconocido: ${parts[0]}`);
       }
     }
 
@@ -441,17 +478,19 @@ async function boot() {
     }
   });
 
-  document.getElementById("btnRunAutotest").addEventListener("click", () => triggerAutotest([777, 1337], 18).catch(reportError));
+  document.getElementById("btnRunAutotest").addEventListener("click", () => triggerAutotest([777, 1337], 18, []).catch(reportError));
   document.getElementById("btnStabilize").addEventListener("click", async () => { await core.step({ type: "stabilize" }); syncCoreLogsToLogger(); render(); });
   document.getElementById("btnWorldTick").addEventListener("click", async () => { await core.step({ type: "world_tick", ticks: 1 }); syncCoreLogsToLogger(); render(); });
   document.getElementById("btnFork").addEventListener("click", () => {
     branchCounter += 1;
     core = core.forkBranch(`rama_${branchCounter}`);
+    lastSeenCoreLogCount = (core.getState().logs || []).length;
     logger.record({ branchId: core.getState().meta.branchId, tag: "branch", message: "Rama clonada" });
     render();
   });
   document.getElementById("btnReset").addEventListener("click", () => {
     branchCounter = 1;
+    lastSeenCoreLogCount = 0;
     core = createGameCore({ seed: 777, initialState: createCampamentoChunk(777), resolverFn: createResolver(), worldTickFn: runWorldTick });
     logger.record({ tag: "reset", message: "Instancia reiniciada (seed 777)" });
     render();
@@ -459,7 +498,7 @@ async function boot() {
   document.getElementById("btnCopyLogs").addEventListener("click", () => navigator.clipboard?.writeText(logOutput.textContent || ""));
   document.getElementById("btnExportTxt").addEventListener("click", () => downloadTextFile("autolog_luci3.txt", logger.formatText()));
   document.getElementById("btnExportJson").addEventListener("click", () => downloadTextFile("autolog_luci3.json", JSON.stringify(logger.exportJson(), null, 2), "application/json"));
-  document.getElementById("btnClearLogs").addEventListener("click", () => { logger.clear(); lastTestReport = ""; render(); });
+  document.getElementById("btnClearLogs").addEventListener("click", () => { logger.clear(); lastTestReport = ""; lastSeenCoreLogCount = 0; render(); });
 
   logger.record({ tag: "boot", message: "Terminal Luci 3 lista (seed 777)" });
   render();
