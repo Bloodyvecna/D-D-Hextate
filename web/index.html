@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Estrella del Amanecer — Campamento</title>
+  <title>Estrella del Amanecer — Terminal & Autotester</title>
   <style>
     :root {
       --bg: #090d14;
@@ -18,9 +18,7 @@
       --ok: #34d399;
     }
 
-    * {
-      box-sizing: border-box;
-    }
+    * { box-sizing: border-box; }
 
     body {
       margin: 0;
@@ -31,7 +29,7 @@
     }
 
     .app {
-      max-width: 960px;
+      max-width: 980px;
       margin: 0 auto;
       display: grid;
       gap: 12px;
@@ -42,7 +40,6 @@
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 12px;
-      position: relative;
     }
 
     .top-bar {
@@ -53,12 +50,9 @@
       gap: 8px;
     }
 
-    h1 {
-      margin: 0;
-      font-size: 16px;
-    }
+    h1 { margin: 0; font-size: 16px; }
 
-    .global-actions {
+    .actions {
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
@@ -75,9 +69,8 @@
       cursor: pointer;
     }
 
-    button:hover {
-      border-color: var(--accent);
-    }
+    button:hover { border-color: var(--accent); }
+    button.primary { border-color: var(--accent); color: #bae6fd; }
 
     .status {
       margin-top: 8px;
@@ -100,6 +93,9 @@
       border-radius: 999px;
       padding: 3px 10px;
     }
+
+    .pill.pass { border-color: var(--ok); color: #a7f3d0; }
+    .pill.fail { border-color: var(--danger); color: #fecaca; }
 
     .grid-wrap {
       margin-top: 12px;
@@ -130,93 +126,13 @@
       cursor: pointer;
     }
 
-    .cell:hover {
-      border-color: var(--accent);
-    }
+    .cell.selected { outline: 2px solid var(--warn); }
+    .cell.player { background: #0c4a6e; border-color: var(--accent); color: #e0f2fe; }
+    .cell.enemy { background: #450a0a; border-color: var(--danger); color: #fecaca; }
+    .cell.obstacle { background: #23272f; color: #cbd5e1; cursor: not-allowed; }
+    .cell.prop { border-style: dashed; border-color: var(--ok); color: #a7f3d0; }
 
-    .cell.selected {
-      outline: 2px solid var(--warn);
-    }
-
-    .cell.player {
-      background: #0c4a6e;
-      border-color: var(--accent);
-      color: #e0f2fe;
-    }
-
-    .cell.enemy {
-      background: #450a0a;
-      border-color: var(--danger);
-      color: #fecaca;
-    }
-
-    .cell.obstacle {
-      background: #23272f;
-      border-color: #3b4252;
-      color: #cbd5e1;
-      cursor: not-allowed;
-    }
-
-    .cell.prop {
-      border-style: dashed;
-      border-color: var(--ok);
-      color: #a7f3d0;
-    }
-
-    .context-menu {
-      position: fixed;
-      z-index: 50;
-      min-width: 210px;
-      max-width: min(280px, calc(100vw - 16px));
-      background: #0e1522;
-      border: 1px solid var(--accent);
-      border-radius: 8px;
-      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.65);
-      padding: 6px;
-      display: none;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .context-title {
-      font-size: 11px;
-      color: var(--muted);
-      padding: 4px 6px;
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 2px;
-    }
-
-    .context-item {
-      width: 100%;
-      text-align: left;
-      background: #152033;
-      border: 1px solid transparent;
-      border-radius: 5px;
-      padding: 7px 8px;
-      font-size: 12px;
-      color: var(--text);
-    }
-
-    .context-item:hover {
-      background: #1d2d47;
-      border-color: var(--accent);
-    }
-
-    .context-item.danger {
-      color: #fecaca;
-    }
-
-    .context-item.disabled {
-      opacity: 0.45;
-      cursor: not-allowed;
-    }
-
-    .legend {
-      font-size: 12px;
-      color: var(--muted);
-      display: grid;
-      gap: 4px;
-    }
+    .legend { font-size: 12px; color: var(--muted); display: grid; gap: 4px; }
 
     .error-box {
       display: none;
@@ -230,11 +146,36 @@
       white-space: pre-wrap;
     }
 
+    .terminal-bar {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .terminal-input {
+      flex: 1;
+      min-width: 180px;
+      background: #06090f;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+    }
+
+    .terminal-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
     .log-header {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 6px;
+      gap: 8px;
+      margin-bottom: 8px;
       font-size: 13px;
     }
 
@@ -246,7 +187,7 @@
       background: #06090f;
       color: #d8e2ef;
       font-size: 11.5px;
-      max-height: 290px;
+      max-height: 340px;
       overflow: auto;
       white-space: pre-wrap;
     }
@@ -257,9 +198,10 @@
     <section class="card">
       <div class="top-bar">
         <h1>Estrella del Amanecer — Campamento</h1>
-        <div class="global-actions">
-          <button id="btnStabilize" type="button">Calmar / Descansar</button>
-          <button id="btnWorldTick" type="button">Avanzar Mundo</button>
+        <div class="actions">
+          <button id="btnRunAutotest" class="primary" type="button">Correr Autotester</button>
+          <button id="btnStabilize" type="button">Calmar</button>
+          <button id="btnWorldTick" type="button">Tick Mundo</button>
           <button id="btnFork" type="button">Clonar Rama</button>
           <button id="btnReset" type="button">Reiniciar</button>
         </div>
@@ -272,24 +214,40 @@
       <div class="grid-wrap">
         <div id="localGrid" class="grid-board" aria-label="Mapa local 8x8"></div>
         <div class="legend">
-          <div><strong>Toca una celda</strong> para abrir el menú contextual</div>
-          <div><strong>P</strong>: Operativo | <strong>E</strong>: Enemigo</div>
-          <div><strong>V!</strong>: Vómito | <strong>T!</strong>: Aterrorizado</div>
-          <div><strong>*</strong>: Objeto/Prop | <strong>#</strong>: Muro</div>
+          <div>Comandos rápidos en terminal: <code>autotest 777,1337 18</code>, <code>world_tick 3</code>, <code>move 2 2</code>, <code>brutal guard_camp_01</code>, <code>fork rama_2</code>, <code>export_json</code>, <code>clear</code></div>
+          <div><strong>P</strong>: Operativo | <strong>E</strong>: Enemigo | <strong>V!</strong>: Vómito | <strong>T!</strong>: Terror | <strong>*</strong>: Prop | <strong>#</strong>: Muro</div>
         </div>
       </div>
     </section>
 
     <section class="card">
       <div class="log-header">
-        <strong>Logs del Core</strong>
-        <button id="btnCopyLogs" type="button">Copiar Logs</button>
+        <div>
+          <strong>Terminal & AutoLogger</strong>
+          <span id="testBadge" class="pill">Sin pruebas</span>
+        </div>
+        <div class="actions">
+          <button id="btnCopyLogs" type="button">Copiar .txt</button>
+          <button id="btnExportTxt" type="button">Descargar .txt</button>
+          <button id="btnExportJson" type="button">Exportar JSON</button>
+          <button id="btnClearLogs" type="button">Limpiar</button>
+        </div>
       </div>
+
+      <form id="terminalForm" class="terminal-bar">
+        <input
+          id="cmdInput"
+          class="terminal-input"
+          type="text"
+          autocomplete="off"
+          placeholder='Enviar try o comando (ej: autotest 777,1337 24 | world_tick 2 | {"type":"stabilize"})'
+        />
+        <button id="btnSendCmd" class="primary" type="submit">Enviar</button>
+      </form>
+
       <pre id="logOutput"></pre>
     </section>
   </main>
-
-  <div id="contextMenu" class="context-menu" role="menu"></div>
 
   <script>
     window.addEventListener("error", function (ev) {

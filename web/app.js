@@ -4,38 +4,46 @@ const metersBar = document.getElementById("metersBar");
 const errorBox = document.getElementById("errorBox");
 const localGrid = document.getElementById("localGrid");
 const logOutput = document.getElementById("logOutput");
-const contextMenu = document.getElementById("contextMenu");
+const testBadge = document.getElementById("testBadge");
+const terminalForm = document.getElementById("terminalForm");
+const cmdInput = document.getElementById("cmdInput");
 
 function reportError(err) {
   const msg = String(err?.stack || err?.message || err);
-  if (statusBar) {
-    statusBar.textContent = "Fallo al inicializar el chunk campamento.";
-  }
+  if (statusBar) statusBar.textContent = "Fallo en la terminal o en el core.";
   if (errorBox) {
     errorBox.style.display = "block";
     errorBox.textContent = msg;
   }
-  if (logOutput && !logOutput.textContent) {
-    logOutput.textContent = msg;
+}
+
+function clearError() {
+  if (errorBox) {
+    errorBox.style.display = "none";
+    errorBox.textContent = "";
   }
 }
 
-window.addEventListener("error", (ev) => reportError(ev.error || ev.message));
-window.addEventListener("unhandledrejection", (ev) => reportError(ev.reason));
+function downloadTextFile(filename, content, mime = "text/plain;charset=utf-8") {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 async function boot() {
-  if (statusBar) {
-    statusBar.textContent = "Importando módulos de ../core/...";
-  }
-
   const [
     { createGameCore },
     { createInitialState },
     { cloneState },
     { resolveCheck },
     { resolveStealthControl },
-    { evaluateBrutalActionAccess, stabilizeSanity },
+    { evaluateInsanityAccess, resolveDisgustForWitnesses, stabilizeSanity },
     { runWorldTick },
+    { createAutoTestLogger, runAutoTests },
   ] = await Promise.all([
     import("../core/index.js"),
     import("../core/state/schema.js"),
@@ -44,29 +52,17 @@ async function boot() {
     import("../core/rules/stealth_control.js"),
     import("../core/rules/sanity_disgust.js"),
     import("../core/engine/worldTick.js"),
+    import("../core/engine/autotest_logger.js"),
   ]);
 
   let selectedCell = null;
   let branchCounter = 1;
+  let lastTestReport = "";
 
-  function closeContextMenu() {
-    selectedCell = null;
-    if (contextMenu) {
-      contextMenu.style.display = "none";
-      contextMenu.innerHTML = "";
-    }
-  }
-
-  document.addEventListener("click", (ev) => {
-    if (
-      contextMenu &&
-      localGrid &&
-      !contextMenu.contains(ev.target) &&
-      !localGrid.contains(ev.target)
-    ) {
-      closeContextMenu();
-      render();
-    }
+  const logger = createAutoTestLogger({
+    branchId: "main",
+    source: "web_terminal",
+    maxEntries: 1200,
   });
 
   function createCampamentoChunk(seed = 777) {
@@ -115,6 +111,8 @@ async function boot() {
             stats: { armorClass: 12, nerveMod: -3, grappleMod: 1 },
             awareness: { level: "ignorante", meter: 0, hasLineOfSight: false },
             disgust: { meter: 30, threshold: 40, lastCheck: null },
+            conditions: [],
+            alive: true,
           },
           {
             id: "guard_camp_02",
@@ -125,6 +123,8 @@ async function boot() {
             stats: { armorClass: 12, nerveMod: -2, grappleMod: 0 },
             awareness: { level: "ignorante", meter: 0, hasLineOfSight: false },
             disgust: { meter: 20, threshold: 40, lastCheck: null },
+            conditions: [],
+            alive: true,
           },
           {
             id: "guard_camp_03",
@@ -135,20 +135,14 @@ async function boot() {
             stats: { armorClass: 13, nerveMod: 3, grappleMod: 2 },
             awareness: { level: "ignorante", meter: 0, hasLineOfSight: false },
             disgust: { meter: 0, threshold: 40, lastCheck: null },
+            conditions: [],
+            alive: true,
           },
         ],
       },
       distantRegions: {
-        perimetro_norte: {
-          tension: 4,
-          eventChance: 0.55,
-          eventPool: ["patrol_shift", "supply_raid", "faction_rumor"],
-        },
-        camino_llano: {
-          tension: 2,
-          eventChance: 0.4,
-          eventPool: ["faction_rumor", "unrest_spike", "patrol_shift"],
-        },
+        perimetro_norte: { tension: 4, eventChance: 0.55, cooldownDuration: 4, dischargeStep: 2.5, minTension: 1 },
+        camino_llano: { tension: 2, eventChance: 0.4, cooldownDuration: 4, dischargeStep: 2.5, minTension: 1 },
       },
     });
   }
@@ -159,72 +153,41 @@ async function boot() {
       nextState.meta.turn += 1;
       const t = nextState.meta.turn;
       const b = nextState.meta.branchId;
-      const access = evaluateBrutalActionAccess(nextState.player);
+      const access = evaluateInsanityAccess(nextState.player);
 
       if (action?.type === "move_to") {
-        const from = {
-          x: Number(nextState.player.position.x) || 0,
-          y: Number(nextState.player.position.y) || 0,
-        };
-        const maxX = (Number(nextState.activeZone.grid.width) || 16) - 1;
-        const maxY = (Number(nextState.activeZone.grid.height) || 16) - 1;
-        const to = {
-          x: Math.max(0, Math.min(maxX, Number(action.x) || 0)),
-          y: Math.max(0, Math.min(maxY, Number(action.y) || 0)),
-        };
-
-        const isBlocked = (nextState.activeZone.grid.obstacles || []).some(
-          (o) => o.x === to.x && o.y === to.y
-        );
-        if (isBlocked) {
+        const toX = Math.max(0, Math.min(15, Number(action.x) || 0));
+        const toY = Math.max(0, Math.min(15, Number(action.y) || 0));
+        const blocked = (nextState.activeZone.grid.obstacles || []).some((o) => o.x === toX && o.y === toY);
+        if (blocked) {
           return {
             nextState,
             mechanicResult: { actionType: "move_to", success: false, noiseLevel: 0 },
             advanceWorld: false,
-            fallbackNarration: `[T${t}][${b}] Camino bloqueado en (${to.x}, ${to.y}).`,
+            fallbackNarration: `[T${t}][${b}] Bloqueado en (${toX}, ${toY}).`,
           };
         }
-
-        const dist = Math.abs(to.x - from.x) + Math.abs(to.y - from.y);
-        const stealthMode = Boolean(action.stealth);
-        if (stealthMode) {
-          nextState.player.stealthState = "hidden";
-        }
-
-        const baseNoise = stealthMode ? 1 : Math.max(2, Math.min(5, dist));
-        const noiseLevel = baseNoise + access.rollModifiers.stealthNoisePenalty;
-
-        nextState.player.position.x = to.x;
-        nextState.player.position.y = to.y;
-
+        nextState.player.position.x = toX;
+        nextState.player.position.y = toY;
+        nextState.player.stealthState = action.stealth ? "hidden" : "exposed";
         return {
           nextState,
           mechanicResult: {
             actionType: "move_to",
             success: true,
-            from,
-            to,
-            noiseLevel,
+            noiseLevel: (action.stealth ? 1 : 3) + access.rollModifiers.stealthNoisePenalty,
             evaluateDetection: true,
           },
           advanceWorld: false,
-          fallbackNarration: `[T${t}][${b}] Desplazamiento a (${to.x}, ${to.y}).`,
+          fallbackNarration: `[T${t}][${b}] Movido a (${toX}, ${toY}).`,
         };
       }
 
       if (action?.type === "attack") {
-        const target = nextState.activeZone.enemies.find(
-          (e) => e.alive && !e.captured && e.id === action.targetEnemyId
-        );
+        const target = nextState.activeZone.enemies.find((e) => e.alive && !e.captured && e.id === action.targetEnemyId);
         if (!target) {
-          return {
-            nextState,
-            mechanicResult: { actionType: "attack", success: false, noiseLevel: 0 },
-            advanceWorld: false,
-            fallbackNarration: `[T${t}][${b}] Objetivo no válido.`,
-          };
+          return { nextState, mechanicResult: { actionType: "attack", success: false, noiseLevel: 0 }, advanceWorld: false };
         }
-
         const check = resolveCheck(roller, {
           abilityScore: nextState.player.attributes.DES,
           proficiencyBonus: 2,
@@ -233,23 +196,14 @@ async function boot() {
           dc: target.stats.armorClass,
           extraDice: nextState.player.extraDice,
         });
-
         const dmg = check.success ? Math.max(1, check.combinedTotal) : 0;
         target.hp.current = Math.max(0, target.hp.current - dmg);
         target.alive = target.hp.current > 0;
         nextState.player.stealthState = "exposed";
-
         return {
           nextState,
-          mechanicResult: {
-            actionType: "attack",
-            success: check.success,
-            damage: dmg,
-            noiseLevel: 6 + access.rollModifiers.stealthNoisePenalty,
-            evaluateDetection: true,
-          },
+          mechanicResult: { actionType: "attack", success: check.success, damage: dmg, noiseLevel: 6, evaluateDetection: true },
           advanceWorld: false,
-          fallbackNarration: `[T${t}][${b}] Ataque a ${target.name}: ${dmg} de daño.`,
         };
       }
 
@@ -263,77 +217,35 @@ async function boot() {
           witnessRadius: 8,
           baseDc: 13,
         });
-
-        if (out.brutalDisgustOptions) {
-          out.brutalDisgustOptions.actionExecuted = out.success;
-        }
-
+        if (out.brutalDisgustOptions) out.brutalDisgustOptions.actionExecuted = out.success;
         return {
           nextState: out.nextState,
           mechanicResult: {
             actionType: "stealth_control",
             success: out.success,
-            reason: out.reason,
             noiseLevel: out.noiseLevel + access.rollModifiers.stealthNoisePenalty,
             evaluateDetection: true,
             brutalDisgustOptions: out.brutalDisgustOptions,
           },
           advanceWorld: false,
-          fallbackNarration: `[T${t}][${b}] ${action.mode}: ${out.reason}.`,
         };
       }
 
       if (action?.type === "stabilize") {
         const res = stabilizeSanity(nextState, { sanityGain: 6, insanityDecay: 5 });
-        return {
-          nextState: res.nextState,
-          mechanicResult: {
-            actionType: "stabilize",
-            success: true,
-            noiseLevel: 0,
-            evaluateDetection: true,
-          },
-          advanceWorld: false,
-          fallbackNarration: `[T${t}][${b}] Respiración y control mental aplicados.`,
-        };
-      }
-
-      if (action?.type === "use_prop") {
-        nextState.player.stealthState = "hidden";
-        return {
-          nextState,
-          mechanicResult: {
-            actionType: "use_prop",
-            success: true,
-            propId: action.propId,
-            noiseLevel: 0,
-            evaluateDetection: true,
-          },
-          advanceWorld: false,
-          fallbackNarration: `[T${t}][${b}] Cobertura / prop [${action.propId}] aprovechado.`,
-        };
+        return { nextState: res.nextState, mechanicResult: { actionType: "stabilize", success: true, noiseLevel: 0 }, advanceWorld: false };
       }
 
       if (action?.type === "world_tick") {
+        const ticks = Math.max(1, Number(action.ticks) || 1);
         return {
           nextState,
-          mechanicResult: {
-            actionType: "world_tick",
-            success: true,
-            noiseLevel: 0,
-            evaluateDetection: true,
-          },
+          mechanicResult: { actionType: "world_tick", success: true, noiseLevel: 0, ticks },
           advanceWorld: true,
-          fallbackNarration: `[T${t}][${b}] Tick de regiones lejanas ejecutado.`,
         };
       }
 
-      return {
-        nextState,
-        mechanicResult: { actionType: action?.type ?? "noop", success: true, noiseLevel: 0 },
-        advanceWorld: false,
-        fallbackNarration: `[T${t}][${b}] Acción resuelta.`,
-      };
+      return { nextState, mechanicResult: { actionType: action?.type || "noop", success: true, noiseLevel: 0 }, advanceWorld: false };
     };
   }
 
@@ -344,254 +256,212 @@ async function boot() {
     worldTickFn: runWorldTick,
   });
 
-  function openRimWorldContextMenu(clientX, clientY, cellInfo) {
+  function syncCoreLogsToLogger() {
     const s = core.getState();
-    const access = evaluateBrutalActionAccess(s.player);
-    contextMenu.innerHTML = "";
-
-    const title = document.createElement("div");
-    title.className = "context-title";
-    title.textContent = `Celda (${cellInfo.x}, ${cellInfo.y}) — ${cellInfo.label}`;
-    contextMenu.appendChild(title);
-
-    const items = [];
-    if (cellInfo.isObstacle) {
-      items.push({ label: "Muro / Obstáculo (bloquea paso)", disabled: true });
-    } else if (cellInfo.enemy) {
-      const e = cellInfo.enemy;
-      const propHere = (s.activeZone.grid.interactiveProps || []).find(
-        (pr) => pr.x === e.position.x && pr.y === e.position.y
-      );
-
-      items.push({
-        label: `Atacar a ${e.name} (HP ${e.hp.current}/${e.hp.max})`,
-        danger: true,
-        action: { type: "attack", targetEnemyId: e.id },
+    const recent = (s.logs || []).slice(-3);
+    for (const item of recent) {
+      logger.record({
+        turn: s.meta.turn,
+        branchId: s.meta.branchId,
+        tag: item.tag || "core",
+        level: item.level || "INFO",
+        message: item.message || "evento",
+        payload: item.payload ?? null,
       });
-      items.push({
-        label: `Ejecución sigilosa (${e.name})`,
-        action: {
-          type: "stealth_control",
-          mode: "stealth_execution",
-          targetEnemyId: e.id,
-          propId: propHere?.id ?? null,
-        },
-      });
-      items.push({
-        label: access.allowed
-          ? `Ejecución brutal + Asco (Cadena x${access.maxChain})`
-          : "Ejecución brutal (Requiere Insanidad >= 50)",
-        danger: true,
-        disabled: !access.allowed,
-        action: {
-          type: "stealth_control",
-          mode: "brutal_execution",
-          targetEnemyId: e.id,
-          propId: propHere?.id ?? null,
-        },
-      });
-      items.push({
-        label: `Someter / Forcejeo (${e.name})`,
-        action: {
-          type: "stealth_control",
-          mode: "grapple_submit",
-          targetEnemyId: e.id,
-        },
-      });
-    } else {
-      if (!cellInfo.isPlayer) {
-        items.push({
-          label: `Moverse en sigilo a (${cellInfo.x}, ${cellInfo.y})`,
-          action: { type: "move_to", x: cellInfo.x, y: cellInfo.y, stealth: true },
-        });
-        items.push({
-          label: `Avanzar rápido a (${cellInfo.x}, ${cellInfo.y})`,
-          action: { type: "move_to", x: cellInfo.x, y: cellInfo.y, stealth: false },
-        });
-      }
-      if (cellInfo.prop) {
-        items.push({
-          label: `Usar prop [${cellInfo.prop.id}] (ocultarse)`,
-          action: { type: "use_prop", propId: cellInfo.prop.id },
-        });
-      }
     }
+  }
 
-    for (const item of items) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "context-item";
-      if (item.danger) btn.classList.add("danger");
-      if (item.disabled) btn.classList.add("disabled");
-      btn.textContent = item.label;
-
-      if (!item.disabled && item.action) {
-        btn.addEventListener("click", async (ev) => {
-          ev.stopPropagation();
-          closeContextMenu();
-          try {
-            await core.step(item.action);
-            render();
-          } catch (err) {
-            reportError(err);
-          }
-        });
-      }
-      contextMenu.appendChild(btn);
-    }
-
-    contextMenu.style.display = "flex";
-    const maxLeft = Math.max(8, window.innerWidth - 260);
-    const maxTop = Math.max(8, window.innerHeight - 220);
-    contextMenu.style.left = `${Math.min(clientX + 6, maxLeft)}px`;
-    contextMenu.style.top = `${Math.min(clientY + 6, maxTop)}px`;
+  async function triggerAutotest(seeds = [777, 1337], worldTicksCount = 18) {
+    const s = core.getState();
+    const res = await runAutoTests({
+      logger,
+      seeds,
+      worldTicksCount,
+      evaluateInsanityAccess,
+      resolveDisgustForWitnesses,
+      runWorldTick,
+      createGameCore,
+      createInitialState,
+      resolverFn: createResolver(),
+    });
+    lastTestReport = res.reportText;
+    testBadge.textContent = res.ok
+      ? `PASS ${res.summary.passed}/${res.summary.total}`
+      : `FAIL ${res.summary.failed}/${res.summary.total}`;
+    testBadge.className = `pill ${res.ok ? "pass" : "fail"}`;
+    logger.record({
+      turn: s.meta.turn,
+      branchId: s.meta.branchId,
+      tag: "autotest_summary",
+      level: res.ok ? "INFO" : "ERROR",
+      message: res.reportText.replace(/\n/g, " | "),
+    });
+    render();
   }
 
   function render() {
-    if (errorBox) {
-      errorBox.style.display = "none";
-      errorBox.textContent = "";
-    }
+    clearError();
     const s = core.getState();
     const p = s.player;
-    const access = evaluateBrutalActionAccess(p);
+    const access = evaluateInsanityAccess(p);
     const enemiesAlive = s.activeZone.enemies.filter((e) => e.alive && !e.captured);
 
     statusBar.textContent =
       `Chunk: ${s.activeZone.id} | Rama: ${s.meta.branchId} | Turno: ${s.meta.turn} | ` +
-      `Pos: (${p.position.x}, ${p.position.y}) | HP: ${p.hp.current}/${p.hp.max} | Enemigos: ${enemiesAlive.length}`;
+      `Pos: (${p.position.x}, ${p.position.y}) | HP: ${p.hp.current}/${p.hp.max}`;
 
+    const counts = logger.getCounts();
     metersBar.innerHTML =
       `<span class="pill">Sanidad: <strong>${p.sanity}/100</strong></span>` +
       `<span class="pill">Insanidad: <strong>${p.insanity}/100</strong></span>` +
-      `<span class="pill">Estado mental: <strong>${access.mentalState}</strong></span>` +
-      `<span class="pill">Sigilo: <strong>${p.stealthState}</strong></span>` +
-      `<span class="pill">Eventos lejanos: <strong>${s.pendingRumorsAndEvents.length}</strong></span>`;
+      `<span class="pill">Estado: <strong>${access.mentalState}</strong></span>` +
+      `<span class="pill">Logs: <strong>I:${counts.INFO} W:${counts.WARN} E:${counts.ERROR}</strong></span>`;
 
-    const viewSize = 8;
     const startX = Math.max(0, p.position.x - 3);
     const startY = Math.max(0, p.position.y - 3);
-    const obstacles = new Set(
-      (s.activeZone.grid.obstacles || []).map((o) => `${o.x},${o.y}`)
-    );
-    const propsMap = new Map(
-      (s.activeZone.grid.interactiveProps || []).map((pr) => [`${pr.x},${pr.y}`, pr])
-    );
+    const obsSet = new Set((s.activeZone.grid.obstacles || []).map((o) => `${o.x},${o.y}`));
+    const propSet = new Set((s.activeZone.grid.interactiveProps || []).map((pr) => `${pr.x},${pr.y}`));
 
     localGrid.innerHTML = "";
-    for (let y = startY; y < startY + viewSize; y += 1) {
-      for (let x = startX; x < startX + viewSize; x += 1) {
+    for (let y = startY; y < startY + 8; y += 1) {
+      for (let x = startX; x < startX + 8; x += 1) {
         const cell = document.createElement("div");
         cell.className = "cell";
-
         const isPlayer = p.position.x === x && p.position.y === y;
-        const enemyHere = enemiesAlive.find((e) => e.position.x === x && e.position.y === y);
-        const isObs = obstacles.has(`${x},${y}`);
-        const propHere = propsMap.get(`${x},${y}`) ?? null;
+        const enemy = enemiesAlive.find((e) => e.position.x === x && e.position.y === y);
+        const isObs = obsSet.has(`${x},${y}`);
+        const isProp = propSet.has(`${x},${y}`);
 
-        if (selectedCell && selectedCell.x === x && selectedCell.y === y) {
-          cell.classList.add("selected");
-        }
-
-        let label = "Suelo";
+        if (selectedCell && selectedCell.x === x && selectedCell.y === y) cell.classList.add("selected");
         if (isPlayer) {
           cell.classList.add("player");
           cell.textContent = "P";
-          label = "Operativo";
-        } else if (enemyHere) {
+        } else if (enemy) {
           cell.classList.add("enemy");
-          cell.textContent = enemyHere.conditions.includes("aterrorizado")
-            ? "T!"
-            : enemyHere.conditions.includes("nauseas_vomito")
-            ? "V!"
-            : "E";
-          label = enemyHere.name;
+          cell.textContent = enemy.conditions?.includes("aterrorizado") ? "T!" : enemy.conditions?.includes("nauseas_vomito") ? "V!" : "E";
         } else if (isObs) {
           cell.classList.add("obstacle");
           cell.textContent = "#";
-          label = "Obstáculo";
-        } else if (propHere) {
+        } else if (isProp) {
           cell.classList.add("prop");
           cell.textContent = "*";
-          label = `Prop (${propHere.id})`;
         } else {
           cell.textContent = "·";
         }
 
-        cell.addEventListener("click", (ev) => {
-          ev.stopPropagation();
+        cell.addEventListener("click", async () => {
           selectedCell = { x, y };
+          if (isObs) return;
+          if (enemy) {
+            await core.step({ type: "stealth_control", mode: "brutal_execution", targetEnemyId: enemy.id });
+          } else if (!isPlayer) {
+            await core.step({ type: "move_to", x, y, stealth: true });
+          }
+          syncCoreLogsToLogger();
           render();
-          openRimWorldContextMenu(ev.clientX, ev.clientY, {
-            x,
-            y,
-            label,
-            isPlayer,
-            isObstacle: isObs,
-            enemy: enemyHere ?? null,
-            prop: propHere,
-          });
         });
 
         localGrid.appendChild(cell);
       }
     }
 
-    const eventsSummary =
-      s.pendingRumorsAndEvents.length > 0
-        ? `\n--- Eventos Lejanos (${s.pendingRumorsAndEvents.length}) ---\n` +
-          s.pendingRumorsAndEvents
-            .slice(-5)
-            .map((ev) => `[${ev.regionId}] ${ev.type} (sev:${ev.severity}, tension:${ev.tension})`)
-            .join("\n")
-        : "";
+    const eventsTail = (s.pendingRumorsAndEvents || [])
+      .slice(-4)
+      .map((ev) => `[${ev.regionId}] ${ev.type} (sev:${ev.severity}, tens:${ev.tension}, band:${ev.band || "-"}, cd:${ev.cooldownTurns ?? 0})`)
+      .join("\n");
 
-    logOutput.textContent = `${core.exportLogs("text")}${eventsSummary}`;
+    const reportBlock = lastTestReport ? `${lastTestReport}\n\n` : "";
+    const eventsBlock = eventsTail ? `\n--- Eventos Lejanos ---\n${eventsTail}` : "";
+    logOutput.textContent = `${reportBlock}${logger.formatText({ tail: 120 })}${eventsBlock}`;
+    logOutput.scrollTop = logOutput.scrollHeight;
   }
 
-  function bindGlobal(id, fn) {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.addEventListener("click", async () => {
-      closeContextMenu();
-      try {
-        await fn();
+  async function executeTerminalInput(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return;
+
+    if (trimmed === "clear") {
+      logger.clear();
+      lastTestReport = "";
+      testBadge.textContent = "Sin pruebas";
+      testBadge.className = "pill";
+      render();
+      return;
+    }
+
+    if (trimmed === "export_json") {
+      const jsonStr = JSON.stringify(logger.exportJson(), null, 2);
+      downloadTextFile("autolog_luci3.json", jsonStr, "application/json");
+      return;
+    }
+
+    if (trimmed.startsWith("autotest")) {
+      const parts = trimmed.split(/\s+/);
+      const seeds = (parts[1] || "777,1337").split(",").map((n) => Number(n) || 777);
+      const ticks = Number(parts[2]) || 18;
+      await triggerAutotest(seeds, ticks);
+      return;
+    }
+
+    let action;
+    if (trimmed.startsWith("{")) {
+      action = JSON.parse(trimmed);
+    } else {
+      const [cmd, a, b] = trimmed.split(/\s+/);
+      if (cmd === "move") action = { type: "move_to", x: Number(a), y: Number(b), stealth: true };
+      else if (cmd === "attack") action = { type: "attack", targetEnemyId: a || "guard_camp_01" };
+      else if (cmd === "brutal") action = { type: "stealth_control", mode: "brutal_execution", targetEnemyId: a || "guard_camp_01" };
+      else if (cmd === "stabilize") action = { type: "stabilize" };
+      else if (cmd === "world_tick") action = { type: "world_tick", ticks: Number(a) || 1 };
+      else if (cmd === "fork") {
+        branchCounter += 1;
+        core = core.forkBranch(a || `rama_${branchCounter}`);
+        logger.record({ branchId: core.getState().meta.branchId, tag: "branch", message: "Rama clonada desde terminal" });
         render();
-      } catch (err) {
-        reportError(err);
+        return;
+      } else {
+        throw new Error(`Comando no reconocido: ${cmd}`);
       }
-    });
+    }
+
+    await core.step(action);
+    syncCoreLogsToLogger();
+    render();
   }
 
-  bindGlobal("btnStabilize", () => core.step({ type: "stabilize" }));
-  bindGlobal("btnWorldTick", () => core.step({ type: "world_tick" }));
-  bindGlobal("btnFork", () => {
+  terminalForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      await executeTerminalInput(cmdInput.value);
+      cmdInput.value = "";
+    } catch (err) {
+      logger.record({ tag: "terminal_err", level: "ERROR", message: String(err?.message || err) });
+      reportError(err);
+      render();
+    }
+  });
+
+  document.getElementById("btnRunAutotest").addEventListener("click", () => triggerAutotest([777, 1337], 18).catch(reportError));
+  document.getElementById("btnStabilize").addEventListener("click", async () => { await core.step({ type: "stabilize" }); syncCoreLogsToLogger(); render(); });
+  document.getElementById("btnWorldTick").addEventListener("click", async () => { await core.step({ type: "world_tick", ticks: 1 }); syncCoreLogsToLogger(); render(); });
+  document.getElementById("btnFork").addEventListener("click", () => {
     branchCounter += 1;
     core = core.forkBranch(`rama_${branchCounter}`);
+    logger.record({ branchId: core.getState().meta.branchId, tag: "branch", message: "Rama clonada" });
+    render();
   });
-  bindGlobal("btnReset", () => {
+  document.getElementById("btnReset").addEventListener("click", () => {
     branchCounter = 1;
-    core = createGameCore({
-      seed: 777,
-      initialState: createCampamentoChunk(777),
-      resolverFn: createResolver(),
-      worldTickFn: runWorldTick,
-    });
+    core = createGameCore({ seed: 777, initialState: createCampamentoChunk(777), resolverFn: createResolver(), worldTickFn: runWorldTick });
+    logger.record({ tag: "reset", message: "Instancia reiniciada (seed 777)" });
+    render();
   });
+  document.getElementById("btnCopyLogs").addEventListener("click", () => navigator.clipboard?.writeText(logOutput.textContent || ""));
+  document.getElementById("btnExportTxt").addEventListener("click", () => downloadTextFile("autolog_luci3.txt", logger.formatText()));
+  document.getElementById("btnExportJson").addEventListener("click", () => downloadTextFile("autolog_luci3.json", JSON.stringify(logger.exportJson(), null, 2), "application/json"));
+  document.getElementById("btnClearLogs").addEventListener("click", () => { logger.clear(); lastTestReport = ""; render(); });
 
-  const copyBtn = document.getElementById("btnCopyLogs");
-  if (copyBtn) {
-    copyBtn.addEventListener("click", async () => {
-      try {
-        if (navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(logOutput.textContent || "");
-        }
-      } catch (err) {
-        reportError(err);
-      }
-    });
-  }
-
+  logger.record({ tag: "boot", message: "Terminal Luci 3 lista (seed 777)" });
   render();
 }
 
