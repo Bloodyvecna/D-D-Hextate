@@ -1,5 +1,6 @@
 // core/engine/worldTick.js
 import { cloneState } from "../state/clone.js";
+import { createRng } from "../dice/rng.js";
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -12,10 +13,32 @@ function deriveTensionBand(tension) {
   return "low";
 }
 
-function pickFromPool(pool, roller, fallback) {
-  if (!Array.isArray(pool) || pool.length === 0) return fallback;
-  const idx = roller ? (roller.rollDie(pool.length) - 1) : 0;
-  return pool[clamp(idx, 0, pool.length - 1)] ?? fallback;
+function ensureRng(rngOrRoller, seed, namespace) {
+  if (rngOrRoller && typeof rngOrRoller.rollDie === "function") {
+    return {
+      rollDie: (sides) => rngOrRoller.rollDie(sides),
+      chance: (p) =>
+        typeof rngOrRoller.chance === "function"
+          ? rngOrRoller.chance(p)
+          : rngOrRoller.rollDie(100) / 100 <= p,
+      pick: (pool, fallback) => {
+        if (!Array.isArray(pool) || pool.length === 0) return fallback;
+        if (typeof rngOrRoller.pick === "function") return rngOrRoller.pick(pool, fallback);
+        const idx = clamp(rngOrRoller.rollDie(pool.length) - 1, 0, pool.length - 1);
+        return pool[idx] ?? fallback;
+      },
+      snapshot: () =>
+        typeof rngOrRoller.snapshot === "function" ? rngOrRoller.snapshot() : null,
+    };
+  }
+
+  const fallback = createRng(seed, namespace);
+  return {
+    rollDie: (sides) => fallback.rollDie(sides),
+    chance: (p) => fallback.chance(p),
+    pick: (pool, fallbackItem) => fallback.pick(pool, fallbackItem),
+    snapshot: () => fallback.snapshot(),
+  };
 }
 
 const DEFAULT_POOLS = {
@@ -50,16 +73,19 @@ const DEFAULT_POOLS = {
 
 /**
  * Simula regiones fuera de vista con descarga progresiva desde High -> Low,
- * cooldown entre cargas y eventos escalonados (raid reservado a caso grave 20).
+ * cooldown entre cargas, eventos escalonados y RNG determinista compartido.
  */
-export function runWorldTick(state, roller, options = {}) {
+export function runWorldTick(state, rngOrRoller, options = {}) {
   const nextState = cloneState(state);
   const ticks = Math.max(1, Number(options.ticks) || 1);
   const activeZoneId = nextState.activeZone?.id ?? null;
   const currentTurn = nextState.meta?.turn ?? 0;
   const currentDay = nextState.worldClock?.day ?? 1;
   const currentTimeBlock = nextState.worldClock?.timeBlock ?? "dusk";
+  const baseSeed = nextState.meta?.seed ?? 777;
+  const branchId = nextState.meta?.branchId ?? "main";
 
+  const rng = ensureRng(rngOrRoller, baseSeed, `world_tick:${branchId}`);
   const distantRegions = nextState.distantRegions ?? {};
   const events = [];
   const regionUpdates = [];
@@ -115,9 +141,9 @@ export function runWorldTick(state, roller, options = {}) {
           region.dischargeActive = false;
         }
 
-        const echoRoll = roller ? roller.rollDie(20) : 10;
+        const echoRoll = rng.rollDie(20);
         if (echoRoll >= 16 && nextBand !== "low") {
-          const echoType = pickFromPool(echoPool, roller, "aftershock_skirmish");
+          const echoType = rng.pick(echoPool, "aftershock_skirmish");
           triggeredInRegion += 1;
           events.push({
             id: `evt_${currentTurn}_${regionId}_${events.length + 1}`,
@@ -140,10 +166,10 @@ export function runWorldTick(state, roller, options = {}) {
 
       const chanceBonus = (region.tension / 20) * 0.25;
       const effectiveChance = clamp(region.eventChance + chanceBonus, 0, 0.9);
-      const chanceRoll = roller ? roller.rollDie(100) / 100 : 0.5;
+      const triggered = rng.chance(effectiveChance);
 
-      if (chanceRoll <= effectiveChance) {
-        const d20 = roller ? roller.rollDie(20) : 10;
+      if (triggered) {
+        const d20 = rng.rollDie(20);
         const pressureRoll = clamp(d20 + Math.floor(region.tension / 5), 1, 20);
 
         let eventType;
@@ -156,17 +182,17 @@ export function runWorldTick(state, roller, options = {}) {
           region.dischargeActive = true;
           region.cooldownTurns = cooldownDuration;
         } else if (pressureRoll >= 15 || prevBand === "high") {
-          eventType = pickFromPool(highPool, roller, "armed_clashes");
+          eventType = rng.pick(highPool, "armed_clashes");
           severity = 4;
           region.tension = clamp(region.tension + 3, minTension, 19);
           region.dischargeActive = true;
           region.cooldownTurns = cooldownDuration;
         } else if (pressureRoll >= 9) {
-          eventType = pickFromPool(mediumPool, roller, "zone_dispute");
+          eventType = rng.pick(mediumPool, "zone_dispute");
           severity = 2;
           region.tension = clamp(region.tension + 2, minTension, 19);
         } else {
-          eventType = pickFromPool(lowPool, roller, "street_brawl");
+          eventType = rng.pick(lowPool, "street_brawl");
           severity = 1;
           region.tension = clamp(region.tension + 1, minTension, 19);
         }
@@ -195,6 +221,7 @@ export function runWorldTick(state, roller, options = {}) {
     }
 
     region.lastTickTurn = currentTurn;
+    region.rngSnapshot = rng.snapshot();
     distantRegions[regionId] = region;
 
     regionUpdates.push({
