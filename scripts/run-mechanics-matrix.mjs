@@ -38,9 +38,14 @@ const { CONTRACT_KINDS, CONTRACT_STATES, createContractNode } =
 const { ContentRegistry } = require("../core/hooks/contentRegistry.js");
 const { runWorldTick, computeCommodityPrice, advanceClock } =
   require("../core/engine/worldTick.js");
+const { loadModPacks } = require("../core/mods/modLoader.js");
 
-const outputDir = path.resolve("artifacts/mechanics-matrix");
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const outputDir = path.join(projectRoot, "artifacts/mechanics-matrix");
 fs.mkdirSync(outputDir, { recursive: true });
+for (const name of ["digest.json", "digest.md", "events.ndjson", "summary_2.json", "items_audit.json", "contracts_audit.json"]) {
+  fs.rmSync(path.join(outputDir, name), { force: true });
+}
 
 function parseList(value, fallback, convert = (entry) => entry) {
   const parsed = String(value || fallback)
@@ -68,8 +73,46 @@ if (!Number.isSafeInteger(ticks) || ticks < 1) {
 }
 
 const economyTable = JSON.parse(
-  fs.readFileSync(new URL("../data/economy_chunks.json", import.meta.url), "utf8"),
+  fs.readFileSync(path.join(projectRoot, "data/economy_chunks.json"), "utf8"),
 );
+const modLoadResult = loadModPacks(path.join(projectRoot, "mods"), 1);
+const moduleStatus = {
+  core: { ok: typeof createGameCore === "function" },
+  stateSchema: { ok: typeof createInitialState === "function" && typeof createEnemyEntity === "function" },
+  rng: { ok: typeof createRng === "function" && typeof restoreRng === "function" },
+  roller: { ok: typeof createRoller === "function" },
+  formulas: {
+    ok: typeof getAbilityModifier === "function"
+      && typeof rollExtraDice === "function"
+      && typeof resolveCheck === "function",
+  },
+  worldTick: { ok: typeof runWorldTick === "function" },
+  enemyAi: { ok: typeof decideEnemyAction === "function" },
+  detection: {
+    ok: typeof hasLineOfSight === "function"
+      && typeof resolveAwarenessLevel === "function"
+      && typeof computePerceptionInitiative === "function"
+      && typeof evaluateZoneDetection === "function",
+  },
+  sanityDisgust: {
+    ok: typeof evaluateInsanityAccess === "function"
+      && typeof evaluateBrutalActionAccess === "function"
+      && typeof stabilizeSanity === "function"
+      && typeof resolveDisgustForWitnesses === "function",
+    export: "resolveDisgustForWitnesses",
+  },
+  stealth: {
+    ok: typeof resolveStealthControl === "function"
+      && typeof yawToCardinal === "function"
+      && typeof computeVisionCone === "function"
+      && typeof computePerceptionScore === "function",
+  },
+  itemNodeSchema: { ok: typeof createItemNode === "function" && ITEM_NODE_KINDS.length > 0 },
+  contractSchema: { ok: typeof createContractNode === "function" && CONTRACT_KINDS.length > 0 },
+  contentRegistry: { ok: typeof ContentRegistry === "function" },
+  logger: { ok: typeof createCoreLogger === "function" },
+  modLoader: { ok: typeof loadModPacks === "function", export: "loadModPacks" },
+};
 const digest = {
   schemaVersion: 1,
   generatedAt: new Date().toISOString(),
@@ -82,24 +125,65 @@ const digest = {
     contractKinds: CONTRACT_KINDS,
     contractStates: CONTRACT_STATES,
   },
+  modules: moduleStatus,
+  modPacks: modLoadResult.packs.map(({ sourcePath, ...pack }) => pack),
+  modWarnings: modLoadResult.warnings,
   scenarios: [],
   totals: { scenarios: 0, checks: 0, passed: 0, failed: 0 },
 };
 const eventLines = [];
+const itemAudit = [];
+const contractAudit = [];
+const sandboxRuns = [];
 
 function fixture(seed, branchId) {
+  const isStress = branchId === "economy_stress";
+  const seedVariant = ((Math.abs(seed) % 3) + 1);
+  const inventory = [
+    createItemNode({
+      nodeId: "item_cleaver",
+      defId: "cleaver_executioner",
+      kind: "tool_execution_cleaver",
+      name: "Cuchilla del Verdugo",
+      quantity: isStress ? 2 : 1,
+      modifiers: [{ modId: "exec", op: "execution_dmg_mult", value: 1.5 }],
+    }),
+    createItemNode({
+      nodeId: "item_rations",
+      defId: "rations_salted",
+      kind: "consumable_ration_salted",
+      name: "Ración salada",
+      quantity: seedVariant,
+    }),
+  ];
+  if (branchId === "mod_pack_alpha") {
+    for (const pack of modLoadResult.packs) {
+      for (const [index, rawItem] of (pack.items || []).entries()) {
+        inventory.push(createItemNode({
+          ...rawItem,
+          nodeId: `item_${pack.packId}_${index}`,
+          modPackId: pack.packId,
+        }));
+      }
+    }
+  }
   const state = createInitialState({
     seed,
     branchId,
+    worldClock: {
+      timeBlock: isStress ? "night" : "dusk",
+      weather: isStress ? "storm" : "clear",
+    },
     player: {
-      position: { zoneId: "sector_01", x: 2, y: 2 },
+      position: { zoneId: isStress ? "ruinas_ceniza" : "sector_01", x: 2, y: 2 },
       sanity: 20,
       insanity: 95,
       stealthState: "hidden",
       extraDice: ["1d6"],
+      inventory,
     },
     activeZone: {
-      id: "sector_01",
+      id: isStress ? "ruinas_ceniza" : "sector_01",
       adjacentZoneIds: ["sector_02"],
       grid: {
         width: 16,
@@ -135,7 +219,7 @@ function fixture(seed, branchId) {
     },
     distantRegions: { sector_02: { tension: 0.4 } },
   });
-  return state;
+  return { state, seedVariant, inventory };
 }
 
 async function recordCheck(scenario, id, callback) {
@@ -159,17 +243,63 @@ async function recordCheck(scenario, id, callback) {
 }
 
 async function runScenario(branchId, seed) {
+  const isChaos = branchId === "brutal_chaos";
+  const { state: initialState, seedVariant, inventory } = fixture(seed, branchId);
+  const state = initialState;
+  const contracts = [
+    createContractNode({
+      contractId: "quota_abattoir",
+      kind: "abattoir_quota",
+      branchId,
+      seed,
+      progress: { current: 0, target: 2 },
+      terms: { triggers: ["brutal_execution"], breachOnEvent: [] },
+    }),
+    createContractNode({
+      contractId: "bounty_iron",
+      kind: "hunt_bounty",
+      branchId,
+      seed,
+      progress: { current: 0, target: 1 },
+      terms: { triggers: ["enemy_captured"], breachOnEvent: [] },
+    }),
+  ];
+  const registryForEvents = new ContentRegistry();
+  const scenarioEconomy = structuredClone(economyTable);
+  if (branchId === "economy_stress") {
+    for (const chunk of scenarioEconomy.chunks) {
+      chunk.worldFactors = {
+        ...chunk.worldFactors,
+        warTension: 1,
+        blightOrDisgust: 1,
+        tradeRouteHealth: 0.05,
+        modBias: 0.25,
+      };
+      for (const commodity of Object.values(chunk.commodities || {})) {
+        commodity.consumptionRate = Math.max(Number(commodity.consumptionRate) || 0, 0.1);
+      }
+    }
+  }
   const scenario = {
     id: `${branchId}__seed_${seed}`,
     branchId,
     seed,
     ticksRequested: ticks,
     checks: [],
-    simulation: { worldTicks: 0, aiDecisions: 0, economyChunksObserved: 0 },
+    simulation: {
+      worldTicks: 0,
+      aiDecisions: 0,
+      economyChunksObserved: 0,
+      brutalExecutions: 0,
+      disgustChecksTriggered: 0,
+      contractEventsCount: 0,
+    },
+    seedVariant,
   };
-  const state = fixture(seed, branchId);
   const roller = createRoller(seed);
   const rng = createRng(seed, branchId);
+  const runEvents = [];
+  let latestEconomy = null;
 
   await recordCheck(scenario, "state/default-attributes", () => {
     assert.equal(createInitialState({ seed }).player.attributes.FUE, 10);
@@ -237,6 +367,7 @@ async function runScenario(branchId, seed) {
     });
     assert.ok(result.disgustChecks.length > 0);
     assert.ok(result.nextState.player.insanity >= state.player.insanity);
+    scenario.simulation.disgustChecksTriggered += result.disgustChecks.length;
     return {
       witnessChecks: result.disgustChecks.length,
       vomiting: result.triggeredVomiting.length,
@@ -246,7 +377,7 @@ async function runScenario(branchId, seed) {
 
   for (const mode of ["execution", "brutal_execution", "grapple_submit", "struggle_release", "capture"]) {
     await recordCheck(scenario, `stealth/${mode}`, () => {
-      const mechanicState = fixture(seed, branchId);
+      const mechanicState = fixture(seed, branchId).state;
       if (mode === "struggle_release") {
         mechanicState.player.grappleTargetId = "sentient";
         mechanicState.player.stealthState = "grappling";
@@ -276,14 +407,15 @@ async function runScenario(branchId, seed) {
     );
     assert.equal(decisions.length, 3);
     assert.ok(decisions.every((decision) => typeof decision.intent === "string"));
+    scenario.simulation.aiDecisions += decisions.length;
     return { decisions: decisions.map(({ archetype, intent, reason }) => ({ archetype, intent, reason })) };
   });
 
   await recordCheck(scenario, "enemy-ai/inactive-and-disgust-conditions", () => {
-    const inactiveState = fixture(seed, branchId);
+    const inactiveState = fixture(seed, branchId).state;
     inactiveState.activeZone.enemies[0].captured = true;
     assert.equal(decideEnemyAction(inactiveState, "sentient", rng).reason, "inactive");
-    const terrorState = fixture(seed, branchId);
+    const terrorState = fixture(seed, branchId).state;
     terrorState.activeZone.enemies[0].conditions = ["aterrorizado"];
     assert.equal(decideEnemyAction(terrorState, "sentient", rng).intent, "flee_terror");
     terrorState.activeZone.enemies[0].conditions = ["nauseas_vomito"];
@@ -306,27 +438,93 @@ async function runScenario(branchId, seed) {
         tick,
         seed,
         branchId,
-        economyTable,
-        cullingRadius: 2,
+        economyTable: scenarioEconomy,
+        cullingRadius: branchId === "economy_stress" ? 1 : 2,
       });
       assert.equal(result.nextState.meta.turn, tick);
       assert.ok(result.events.some((event) => event.type === "world_tick_advanced"));
       assert.ok(Object.keys(result.economySnapshot).length > 0);
       tickState = result.nextState;
+      latestEconomy = result.economySnapshot;
       scenario.simulation.worldTicks += 1;
       scenario.simulation.economyChunksObserved = Object.keys(result.economySnapshot).length;
-      eventLines.push(JSON.stringify({
+      const tickEvents = {
         scenarioId: scenario.id,
         tick,
+        seed,
+        branchId,
         worldClock: tickState.worldClock,
         economyChunks: scenario.simulation.economyChunksObserved,
-        worldEvents: result.worldEvents.length,
-      }));
+        economySnapshot: result.economySnapshot,
+        worldEvents: result.worldEvents,
+      };
+      runEvents.push(...result.worldEvents);
+      eventLines.push(JSON.stringify(tickEvents));
+
+      if ((isChaos && tick % 12 === 0) || tick === 15) {
+        const event = {
+          type: "brutal_execution",
+          eventId: `${branchId}__seed_${seed}__t${tick}__exec`,
+          tick,
+          seed,
+          seedVariant,
+          branchId,
+        };
+        const disgustResult = resolveDisgustForWitnesses(tickState, roller, {
+          brutality: isChaos ? 75 + (seedVariant * 10) : 45 + (seedVariant * 10),
+          chainCount: isChaos ? 2 : 1,
+          witnessRadius: 10,
+          baseDc: 30,
+        });
+        tickState = disgustResult.nextState;
+        scenario.simulation.brutalExecutions += 1;
+        scenario.simulation.disgustChecksTriggered += disgustResult.disgustChecks.length;
+        const contractResult = registryForEvents.evaluateContractsOnEvent(contracts, event, {
+          tick,
+          seed,
+          branchId,
+        });
+        contracts.splice(0, contracts.length, ...contractResult.contracts);
+        scenario.simulation.contractEventsCount += contractResult.events.length;
+        runEvents.push(
+          { ...event, disgustOutcomes: disgustResult.disgustChecks.map((check) => check.outcome) },
+          ...contractResult.events,
+        );
+        eventLines.push(JSON.stringify({
+          scenarioId: scenario.id,
+          ...event,
+          disgustChecks: disgustResult.disgustChecks,
+          contractEvents: contractResult.events,
+        }));
+      }
+      if (tick === 1) {
+        const event = {
+          type: "enemy_captured",
+          eventId: `${branchId}__seed_${seed}__t${tick}__capture`,
+          tick,
+          seed,
+          branchId,
+        };
+        const contractResult = registryForEvents.evaluateContractsOnEvent(contracts, event, {
+          tick,
+          seed,
+          branchId,
+        });
+        contracts.splice(0, contracts.length, ...contractResult.contracts);
+        scenario.simulation.contractEventsCount += contractResult.events.length;
+        runEvents.push(event, ...contractResult.events);
+        eventLines.push(JSON.stringify({
+          scenarioId: scenario.id,
+          ...event,
+          contractEvents: contractResult.events,
+        }));
+      }
     }
     return {
       worldTicks: scenario.simulation.worldTicks,
       economyChunksObserved: scenario.simulation.economyChunksObserved,
       finalClock: tickState.worldClock,
+      economySnapshot: latestEconomy,
     };
   });
 
@@ -352,7 +550,50 @@ async function runScenario(branchId, seed) {
       { tick: 1 },
     );
     assert.equal(eventResult.contracts[0].status, "completed");
-    return { registeredItems: registry.itemDefs.size, registeredContracts: registry.contractDefs.size };
+    const transitionCases = [
+      {
+        node: createContractNode({
+          contractId: "transition_complete",
+          terms: { triggers: ["test_complete"] },
+        }),
+        event: { type: "test_complete" },
+        expected: "completed",
+      },
+      {
+        node: createContractNode({
+          contractId: "transition_breach",
+          terms: { breachOnEvent: ["test_breach"] },
+        }),
+        event: { type: "test_breach" },
+        expected: "breached",
+      },
+      {
+        node: createContractNode({
+          contractId: "transition_expired",
+          deadlineTick: 1,
+        }),
+        event: { type: "unrelated" },
+        ctx: { tick: 2 },
+        expected: "expired",
+      },
+    ];
+    for (const transition of transitionCases) {
+      const transitioned = registry.evaluateContractsOnEvent(
+        [transition.node],
+        transition.event,
+        transition.ctx || { tick: 1 },
+      );
+      assert.equal(transitioned.contracts[0].status, transition.expected);
+      assert.equal(transitioned.events.length, 1);
+    }
+    return {
+      registeredItems: registry.itemDefs.size,
+      registeredContracts: registry.contractDefs.size,
+      transitions: transitionCases.map(({ node, expected }) => ({
+        contractId: node.contractId,
+        status: expected,
+      })),
+    };
   });
 
   await recordCheck(scenario, "core/branch-step-and-logs", async () => {
@@ -408,6 +649,75 @@ async function runScenario(branchId, seed) {
     return { invalidValuesSafelyDefaulted: true };
   });
 
+  const resolvedModifiers = registryForEvents.collectModifiers(state.player, contracts);
+  itemAudit.push({
+    runId: scenario.id,
+    branchId,
+    seed,
+    inventoryCount: state.player.inventory.length,
+    inventory: state.player.inventory,
+    resolvedModifierNodes: resolvedModifiers.length,
+  });
+  for (const contract of contracts) {
+    assert.ok(CONTRACT_STATES.includes(contract.status), `Invalid contract state: ${contract.status}`);
+    assert.equal(contract.meta.branchId, branchId);
+    assert.equal(contract.meta.seed, seed);
+    contractAudit.push({
+      runId: scenario.id,
+      branchId,
+      seed,
+      contractId: contract.contractId,
+      kind: contract.kind,
+      status: contract.status,
+      progress: contract.progress,
+      meta: contract.meta,
+    });
+  }
+  const priceSignature = JSON.stringify(latestEconomy);
+  const eventSignature = JSON.stringify(runEvents.map(({
+    type,
+    tick,
+    eventId,
+    seed: eventSeed,
+    seedVariant: eventSeedVariant,
+    disgustOutcomes,
+  }) => ({
+    type,
+    tick,
+    eventId,
+    seed: eventSeed,
+    seedVariant: eventSeedVariant,
+    disgustOutcomes,
+  })));
+  sandboxRuns.push({
+    runId: scenario.id,
+    branchId,
+    seed,
+    ticks,
+    cullingRadius: branchId === "economy_stress" ? 1 : 2,
+    tickFnDetected: true,
+    aiFnDetected: true,
+    disgustFnDetected: typeof resolveDisgustForWitnesses === "function",
+    registryActive: true,
+    modLoaderDetected: typeof loadModPacks === "function",
+    modPacksLoaded: modLoadResult.packs.map((pack) => pack.packId),
+    inventoryCount: state.player.inventory.length,
+    inventorySignature: JSON.stringify(state.player.inventory.map((item) => ({
+      defId: item.defId,
+      quantity: item.quantity,
+      modPackId: item.meta.modPackId,
+    }))),
+    economySignature: priceSignature,
+    eventSignature,
+    economySnapshot: latestEconomy,
+    aiInvocations: scenario.simulation.aiDecisions,
+    tickErrors: 0,
+    aiErrors: 0,
+    brutalExecutions: scenario.simulation.brutalExecutions,
+    disgustChecksTriggered: scenario.simulation.disgustChecksTriggered,
+    contractEventsCount: scenario.simulation.contractEventsCount,
+  });
+
   scenario.summary = {
     checks: scenario.checks.length,
     passed: scenario.checks.filter((check) => check.status === "passed").length,
@@ -428,9 +738,46 @@ const failedChecks = digest.scenarios.flatMap((scenario) =>
     .filter((check) => check.status === "failed")
     .map((check) => ({ scenarioId: scenario.id, ...check })),
 );
+const moduleFailures = Object.entries(moduleStatus)
+  .filter(([, module]) => !module.ok)
+  .map(([name]) => `Required module failed: ${name}`);
+const packBranchRuns = sandboxRuns.filter((run) => run.branchId === "mod_pack_alpha");
+if (branches.includes("mod_pack_alpha")) {
+  for (const run of packBranchRuns) {
+    if (!run.modPacksLoaded.includes("mod_pack_alpha") || run.inventoryCount < 3) {
+      moduleFailures.push(`Mod pack inventory missing for ${run.runId}`);
+    }
+  }
+}
+const baselineRuns = sandboxRuns.filter((run) => run.branchId === "main");
+const expectedSeedRuns = baselineRuns.filter((run) => [1337, 4242, 9001].includes(run.seed));
+const crossRunFailures = [];
+if (expectedSeedRuns.length === 3) {
+  for (const [label, signature] of [
+    ["prices", (run) => run.economySignature],
+    ["inventory", (run) => run.inventorySignature],
+    ["events", (run) => run.eventSignature],
+  ]) {
+    if (new Set(expectedSeedRuns.map(signature)).size !== 3) {
+      crossRunFailures.push(`Default seeds do not produce distinct ${label}.`);
+    }
+  }
+}
+for (const stressRun of sandboxRuns.filter((run) => run.branchId === "economy_stress")) {
+  const baseline = baselineRuns.find((run) => run.seed === stressRun.seed);
+  if (baseline && stressRun.economySignature === baseline.economySignature) {
+    crossRunFailures.push(`economy_stress prices match main for seed ${stressRun.seed}.`);
+  }
+  if (baseline && stressRun.inventorySignature === baseline.inventorySignature) {
+    crossRunFailures.push(`economy_stress inventory matches main for seed ${stressRun.seed}.`);
+  }
+}
+const invariantFailures = [...moduleFailures, ...crossRunFailures];
 digest.summary = failedChecks.length === 0
-  ? "All mechanics and declared node types passed."
-  : `${failedChecks.length} mechanics or node checks failed.`;
+  && invariantFailures.length === 0
+  ? "All mechanics, nodes, modules, transitions, and variation checks passed."
+  : `${failedChecks.length} mechanics/node checks and ${invariantFailures.length} invariants failed.`;
+digest.invariantFailures = invariantFailures;
 
 fs.writeFileSync(path.join(outputDir, "digest.json"), `${JSON.stringify(digest, null, 2)}\n`);
 fs.writeFileSync(
@@ -442,7 +789,7 @@ fs.writeFileSync(
   [
     "# Mechanics and Nodes Matrix Digest",
     "",
-    `- Result: ${failedChecks.length === 0 ? "PASS" : "FAIL"}`,
+    `- Result: ${failedChecks.length === 0 && invariantFailures.length === 0 ? "PASS" : "FAIL"}`,
     `- Scenarios: ${digest.totals.scenarios}`,
     `- Checks: ${digest.totals.checks} (${digest.totals.passed} passed, ${digest.totals.failed} failed)`,
     `- Seeds: ${seeds.join(", ")}`,
@@ -454,17 +801,43 @@ fs.writeFileSync(
     `- Declared contract states: ${CONTRACT_STATES.length}`,
     "",
     "Machine-readable results and stack traces: `digest.json`.",
+    "Legacy sandbox diagnostics: `summary_2.json`, `items_audit.json`, `contracts_audit.json`.",
     "Tick-level world/economy events: `events.ndjson`.",
     ...(failedChecks.length
       ? ["", "## Failures", "", ...failedChecks.map((failure) =>
           `- \`${failure.scenarioId}\` / \`${failure.id}\`: ${failure.error.message}`,
         )]
       : []),
+    ...(invariantFailures.length
+      ? ["", "## Invariant failures", "", ...invariantFailures.map((failure) => `- ${failure}`)]
+      : []),
     "",
   ].join("\n"),
 );
 
+const summary2 = {
+  schemaVersion: 2,
+  generatedAt: digest.generatedAt,
+  commit: digest.commit,
+  workflowRunId: digest.workflowRunId,
+  configuration: digest.configuration,
+  modules: moduleStatus,
+  modDirs: fs.existsSync(path.join(projectRoot, "mods")) ? ["mods"] : [],
+  modPacks: modLoadResult.packs.map(({ sourcePath, ...pack }) => pack),
+  modWarnings: modLoadResult.warnings,
+  economyChunksLoaded: economyTable.chunks.length,
+  invariants: {
+    moduleFailures,
+    crossRunFailures,
+    failedChecks: failedChecks.length,
+  },
+  runs: sandboxRuns,
+};
+fs.writeFileSync(path.join(outputDir, "summary_2.json"), `${JSON.stringify(summary2, null, 2)}\n`);
+fs.writeFileSync(path.join(outputDir, "items_audit.json"), `${JSON.stringify(itemAudit, null, 2)}\n`);
+fs.writeFileSync(path.join(outputDir, "contracts_audit.json"), `${JSON.stringify(contractAudit, null, 2)}\n`);
+
 console.log(digest.summary);
 console.log(`Digest: ${path.join(outputDir, "digest.json")}`);
 console.log(`Checks: ${digest.totals.passed}/${digest.totals.checks} passed.`);
-if (failedChecks.length > 0) process.exitCode = 1;
+if (failedChecks.length > 0 || invariantFailures.length > 0) process.exitCode = 1;

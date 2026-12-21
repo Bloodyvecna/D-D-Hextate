@@ -41,7 +41,12 @@ function createContractNode(raw = {}) {
       spawnHostileTag: raw.penalty?.spawnHostileTag ?? null
     },
     hookIds: Array.isArray(raw.hookIds) ? raw.hookIds.map(String) : [],
-    meta: { schemaVersion: 1, branchId: raw.branchId || 'main', modPackId: raw.modPackId ?? null }
+    meta: {
+      schemaVersion: 1,
+      branchId: raw.branchId || 'main',
+      seed: raw.seed ?? null,
+      modPackId: raw.modPackId ?? null
+    }
   };
 }
 
