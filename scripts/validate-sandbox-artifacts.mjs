@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const artifactDir = path.join(root, "artifacts/mechanics-matrix");
+const readJson = (name) => JSON.parse(fs.readFileSync(path.join(artifactDir, name), "utf8"));
+const summary = readJson("summary_2.json");
+const items = readJson("items_audit.json");
+const contracts = readJson("contracts_audit.json");
+const digest = readJson("digest.json");
+
+const rows = summary.runs.map((run) => ({
+  runId: run.runId,
+  tickErrors: run.tickErrors,
+  aiErrors: run.aiErrors,
+  brutalExecutions: run.brutalExecutions,
+  disgustChecksTriggered: run.disgustChecksTriggered,
+  contractEventsCount: run.contractEventsCount,
+  contractStatuses: contracts
+    .filter((contract) => contract.runId === run.runId)
+    .map((contract) => `${contract.contractId}=${contract.status}`)
+    .join(",") || "-",
+}));
+const columns = [
+  ["runId", "runId"],
+  ["tickErrors", "tickErrors"],
+  ["aiErrors", "aiErrors"],
+  ["brutalExecutions", "brutalExecutions"],
+  ["disgustChecksTriggered", "disgustChecksTriggered"],
+  ["contractEventsCount", "contractEventsCount"],
+  ["contractStatuses", "contractStatuses"],
+];
+const widths = columns.map(([key, title]) =>
+  Math.max(title.length, ...rows.map((row) => String(row[key]).length))
+);
+const formatRow = (values) =>
+  values.map((value, index) => String(value).padEnd(widths[index])).join(" | ");
+console.log(formatRow(columns.map(([, title]) => title)));
+console.log(widths.map((width) => "-".repeat(width)).join("-+-"));
+for (const row of rows) {
+  console.log(formatRow(columns.map(([key]) => row[key])));
+}
+
+assert.ok(summary.runs.length > 0, "summary_2.json must contain simulation runs");
+assert.equal(summary.invariants.failedChecks, 0, "mechanics or node assertions failed");
+assert.deepEqual(summary.invariants.moduleFailures, [], "required module failure detected");
+assert.deepEqual(summary.invariants.crossRunFailures, [], "scenario variation assertion failed");
+assert.deepEqual(digest.invariantFailures, [], "digest contains invariant failures");
+assert.equal(digest.totals.failed, 0, "digest contains failed checks");
+for (const [moduleName, moduleStatus] of Object.entries(summary.modules)) {
+  assert.equal(moduleStatus.ok, true, `required module failed: ${moduleName}`);
+}
+assert.equal(summary.modules.modLoader.ok, true, "modLoader module is unavailable");
+assert.equal(summary.modules.sanityDisgust.ok, true, "sanity/disgust module is unavailable");
+assert.equal(summary.modules.sanityDisgust.export, "resolveDisgustForWitnesses");
+
+for (const run of summary.runs) {
+  assert.equal(run.tickFnDetected, true, `${run.runId}: world tick function not detected`);
+  assert.equal(run.aiFnDetected, true, `${run.runId}: enemy AI function not detected`);
+  assert.ok(
+    !(run.disgustFnDetected === false && run.disgustChecksTriggered > 0),
+    `${run.runId}: disgust checks ran without a detected disgust function`,
+  );
+  assert.equal(run.modLoaderDetected, true, `${run.runId}: mod loader function not detected`);
+  assert.equal(run.tickErrors, 0, `${run.runId}: world tick errors`);
+  assert.equal(run.aiErrors, 0, `${run.runId}: enemy AI errors`);
+  assert.ok(run.aiInvocations > 0, `${run.runId}: no AI decisions were executed`);
+  assert.ok(run.inventoryCount > 0, `${run.runId}: inventory is empty`);
+  assert.ok(run.economySnapshot && Object.keys(run.economySnapshot).length > 0,
+    `${run.runId}: economy snapshot is empty`);
+}
+
+for (const itemRun of items) {
+  assert.ok(itemRun.inventoryCount > 0, `${itemRun.runId}: missing item audit inventory`);
+  assert.equal(itemRun.inventoryCount, itemRun.inventory.length);
+}
+
+const allowedContractStates = new Set(["draft", "active", "breached", "completed", "expired", "voided"]);
+assert.equal(contracts.length, summary.runs.length * 2,
+  "each run must have audits for both expected contracts");
+for (const contract of contracts) {
+  assert.ok(allowedContractStates.has(contract.status),
+    `${contract.runId}/${contract.contractId}: invalid status ${contract.status}`);
+  assert.equal(contract.meta.branchId, contract.branchId,
+    `${contract.runId}/${contract.contractId}: branch metadata mismatch`);
+  assert.equal(contract.meta.seed, contract.seed,
+    `${contract.runId}/${contract.contractId}: seed metadata mismatch`);
+  assert.ok(Number.isFinite(contract.progress.current) && contract.progress.current >= 0,
+    `${contract.runId}/${contract.contractId}: invalid progress.current`);
+  assert.ok(Number.isFinite(contract.progress.target) && contract.progress.target >= 1,
+    `${contract.runId}/${contract.contractId}: invalid progress.target`);
+  if (contract.status === "completed") {
+    assert.ok(contract.progress.current >= contract.progress.target,
+      `${contract.runId}/${contract.contractId}: completed below its target`);
+  }
+  const run = summary.runs.find((entry) => entry.runId === contract.runId);
+  assert.ok(run, `${contract.runId}/${contract.contractId}: unknown run reference`);
+  const expectedStatus = contract.contractId === "bounty_iron"
+    ? "completed"
+    : run.brutalExecutions >= contract.progress.target
+      ? "completed"
+      : "active";
+  assert.equal(contract.status, expectedStatus,
+    `${contract.runId}/${contract.contractId}: invalid transition result`);
+}
+
+const modPackRuns = summary.runs.filter((run) => run.branchId === "mod_pack_alpha");
+for (const run of modPackRuns) {
+  assert.ok(run.modPacksLoaded.includes("mod_pack_alpha"),
+    `${run.runId}: expected mod_pack_alpha to load`);
+  assert.ok(run.inventoryCount >= 3, `${run.runId}: mod pack item missing from inventory`);
+}
+
+console.log(
+  `Strict artifact assertions passed: ${summary.runs.length} runs, ${digest.totals.checks} checks, ${contracts.length} contracts.`,
+);

@@ -6,6 +6,21 @@ import { evaluateZoneDetection } from "./rules/detection.js";
 import { resolveDisgustForWitnesses } from "./rules/sanity_disgust.js";
 import { resolveStealthControl } from "./rules/stealth_control.js";
 import { createCoreLogger } from "./engine/logger.js";
+export {
+  BASE_PROBABILITIES,
+  FACTOR_TABLES,
+  CHAIN_MODIFIERS,
+  normalizeProbabilityInputs,
+  clampProbability,
+  PROBABILITY_TABLE_VERSION,
+} from "./data/probability_tables.js";
+export {
+  resolveStealthProbability,
+  resolveExecutionProbability,
+  resolveSubmissionProbability,
+  resolveDisgustProbability,
+  resolveProbabilisticCheck,
+} from "./rules/probability_resolvers.js";
 
 function defaultFallbackResolver(state, action) {
   const nextState = cloneState(state);

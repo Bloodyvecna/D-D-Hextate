@@ -1,6 +1,7 @@
 // core/rules/sanity_disgust.js
 import { cloneState } from "../state/clone.js";
 import { hasLineOfSight } from "./detection.js";
+import { resolveDisgustProbability } from "./probability_resolvers.js";
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -89,6 +90,14 @@ export function resolveDisgustForWitnesses(state, roller, options = {}) {
   const disgustChecks = [];
   const triggeredVomiting = [];
   const triggeredTerror = [];
+  const blindWitnessIds = new Set(options.blindWitnessIds || []);
+  const immuneWitnessIds = new Set(options.immuneToVomitingIds || []);
+  const witnessCount = nextState.activeZone?.enemies?.filter((enemy) =>
+    enemy?.alive &&
+    !enemy.captured &&
+    !excludeIds.has(enemy.id) &&
+    manhattanDistance(origin, enemy.position) <= witnessRadius
+  ).length || 0;
 
   for (const enemy of nextState.activeZone?.enemies || []) {
     if (!enemy.alive || enemy.captured || excludeIds.has(enemy.id)) {
@@ -115,6 +124,24 @@ export function resolveDisgustForWitnesses(state, roller, options = {}) {
     const proximityBonus = Math.max(0, (witnessRadius - dist) * 4);
     const disgustGain = Math.round(brutality * 0.35 + proximityBonus);
     const newDisgust = clamp(prevDisgust + disgustGain, 0, 100);
+    const probabilityTable = resolveDisgustProbability({
+      actorState: enemy.awareness?.level || "ignorante",
+      weather: nextState.worldClock?.weather || "clear",
+      alertLevel: enemy.awareness?.meter >= 85 ? 4 : enemy.awareness?.meter >= 55 ? 3 : enemy.awareness?.meter >= 20 ? 2 : 0,
+      lightLevel: options.lightLevel || "penumbra",
+      coverFactor: options.coverFactor || "sin_cobertura",
+      sanity: nextState.player.sanity,
+      insanity: nextState.player.insanity,
+      witnessCount,
+      distance: dist,
+      witnessRadius,
+      brutality,
+      chainCount: access.effectiveChain,
+      witness: {
+        blind: blindWitnessIds.has(enemy.id) || enemy.blind === true,
+        immune: immuneWitnessIds.has(enemy.id) || enemy.immuneToVomiting === true,
+      },
+    });
 
     const dc = baseDc + Math.floor(brutality / 30) + (access.effectiveChain > 1 ? 2 : 0);
     const d20 = roller ? roller.rollDie(20) : 10;
@@ -155,6 +182,7 @@ export function resolveDisgustForWitnesses(state, roller, options = {}) {
       passed,
       previousDisgust: prevDisgust,
       newDisgust,
+      probabilityTable,
       outcome,
     });
   }

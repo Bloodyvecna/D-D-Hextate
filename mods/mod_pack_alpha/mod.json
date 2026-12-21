@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "packId": "mod_pack_alpha",
+  "name": "Alpha Mod Pack",
+  "items": [
+    {
+      "defId": "mod_alpha_field_ration",
+      "kind": "consumable_ration_salted",
+      "name": "Ración de campaña Alpha",
+      "quantity": 1
+    }
+  ]
+}

@@ -6,17 +6,17 @@ on:
     paths:
       - "core/**"
       - "data/**"
+      - "mods/**"
       - "scripts/run-mechanics-matrix.mjs"
-      - "scripts/audit-sandbox.mjs"
-      - "scripts/audit-sandbox.test.mjs"
+      - "scripts/validate-sandbox-artifacts.mjs"
       - ".github/workflows/sandbox-matrix.yml"
   pull_request:
     paths:
       - "core/**"
       - "data/**"
+      - "mods/**"
       - "scripts/run-mechanics-matrix.mjs"
-      - "scripts/audit-sandbox.mjs"
-      - "scripts/audit-sandbox.test.mjs"
+      - "scripts/validate-sandbox-artifacts.mjs"
       - ".github/workflows/sandbox-matrix.yml"
   workflow_dispatch:
     inputs:
@@ -58,9 +58,9 @@ jobs:
           MATRIX_BRANCHES: ${{ inputs.branches || 'main,brutal_chaos,mod_pack_alpha,economy_stress' }}
         run: node scripts/run-mechanics-matrix.mjs
 
-      - name: Audit mechanics reports
+      - name: Assert modules, transitions, and scenario variation
         if: always()
-        run: node scripts/audit-sandbox.mjs artifacts/mechanics-matrix
+        run: node scripts/validate-sandbox-artifacts.mjs
 
       - name: Upload AI troubleshooting digest
         if: always()
@@ -68,5 +68,5 @@ jobs:
         with:
           name: mechanics-nodes-digest-${{ github.run_id }}
           path: artifacts/mechanics-matrix/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
