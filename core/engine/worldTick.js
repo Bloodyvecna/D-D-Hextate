@@ -1,244 +1,263 @@
-// core/engine/worldTick.js
-import { cloneState } from "../state/clone.js";
-import { createRng } from "../dice/rng.js";
+const fs = require('fs');
+const path = require('path');
 
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
+const TIME_BLOCKS = Object.freeze(['dawn', 'day', 'dusk', 'night']);
+
+function clamp(n, min, max) {
+  return Math.max(min, Math.min(max, n));
 }
 
-function deriveTensionBand(tension) {
-  if (tension >= 20) return "critical";
-  if (tension >= 13) return "high";
-  if (tension >= 6) return "medium";
-  return "low";
-}
-
-function ensureRng(rngOrRoller, seed, namespace) {
-  if (rngOrRoller && typeof rngOrRoller.rollDie === "function") {
-    return {
-      rollDie: (sides) => rngOrRoller.rollDie(sides),
-      chance: (p) =>
-        typeof rngOrRoller.chance === "function"
-          ? rngOrRoller.chance(p)
-          : rngOrRoller.rollDie(100) / 100 <= p,
-      pick: (pool, fallback) => {
-        if (!Array.isArray(pool) || pool.length === 0) return fallback;
-        if (typeof rngOrRoller.pick === "function") return rngOrRoller.pick(pool, fallback);
-        const idx = clamp(rngOrRoller.rollDie(pool.length) - 1, 0, pool.length - 1);
-        return pool[idx] ?? fallback;
-      },
-      snapshot: () =>
-        typeof rngOrRoller.snapshot === "function" ? rngOrRoller.snapshot() : null,
-    };
+function hashSeed(input) {
+  const str = String(input);
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
   }
+  return h || 1;
+}
 
-  const fallback = createRng(seed, namespace);
-  return {
-    rollDie: (sides) => fallback.rollDie(sides),
-    chance: (p) => fallback.chance(p),
-    pick: (pool, fallbackItem) => fallback.pick(pool, fallbackItem),
-    snapshot: () => fallback.snapshot(),
+function mulberry32(seedInt) {
+  let a = seedInt >>> 0;
+  return function next() {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-const DEFAULT_POOLS = {
-  low: [
-    "street_brawl",
-    "faction_rumor",
-    "minor_skirmish",
-    "bar_scuffle",
-    "theft_report",
-  ],
-  medium: [
-    "gang_riot",
-    "zone_dispute",
-    "supply_shortage",
-    "patrol_clash",
-    "black_market_heat",
-    "quarantine_check",
-  ],
-  high: [
-    "armed_clashes",
-    "district_lockdown",
-    "blockade_crisis",
-    "ambush_wave",
-    "power_outage",
-  ],
-  echo: [
-    "aftershock_skirmish",
-    "stray_shots_rumor",
-    "scavenger_dispute",
-  ],
-};
+function safeClone(value, seen = new WeakMap()) {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value);
+  if (Array.isArray(value)) {
+    const arr = [];
+    seen.set(value, arr);
+    for (let i = 0; i < value.length; i++) {
+      arr.push(safeClone(value[i], seen));
+    }
+    return arr;
+  }
+  const obj = {};
+  seen.set(value, obj);
+  for (const key of Object.keys(value)) {
+    obj[key] = safeClone(value[key], seen);
+  }
+  return obj;
+}
 
-/**
- * Simula regiones fuera de vista con descarga progresiva desde High -> Low,
- * cooldown entre cargas, eventos escalonados y RNG determinista compartido.
- */
-export function runWorldTick(state, rngOrRoller, options = {}) {
-  const nextState = cloneState(state);
-  const ticks = Math.max(1, Number(options.ticks) || 1);
-  const activeZoneId = nextState.activeZone?.id ?? null;
-  const currentTurn = nextState.meta?.turn ?? 0;
-  const currentDay = nextState.worldClock?.day ?? 1;
-  const currentTimeBlock = nextState.worldClock?.timeBlock ?? "dusk";
-  const baseSeed = nextState.meta?.seed ?? 777;
-  const branchId = nextState.meta?.branchId ?? "main";
+function loadDefaultEconomyTable() {
+  const candidate = path.resolve(__dirname, '../../data/economy_chunks.json');
+  if (!fs.existsSync(candidate)) {
+    return { schemaVersion: 1, pricingModel: {}, chunks: [] };
+  }
+  return JSON.parse(fs.readFileSync(candidate, 'utf8'));
+}
 
-  const rng = ensureRng(rngOrRoller, baseSeed, `world_tick:${branchId}`);
-  const distantRegions = nextState.distantRegions ?? {};
+function computeChunkDistance(chunkId, activeZoneId, economyMap, fallbackDist = 1) {
+  if (!chunkId || chunkId === activeZoneId) return 0;
+  const active = economyMap.get(activeZoneId);
+  if (active && Array.isArray(active.adjacentChunks) && active.adjacentChunks.includes(chunkId)) {
+    return 1;
+  }
+  const entry = economyMap.get(chunkId);
+  if (entry && Number.isFinite(entry.distanceFromOrigin)) {
+    return Math.max(1, entry.distanceFromOrigin);
+  }
+  return Math.max(1, fallbackDist);
+}
+
+function computeCommodityPrice(commodity, distance, worldFactors, pricingModel) {
+  const weights = pricingModel?.weights || {};
+  const availability = clamp(Number(commodity.availability ?? 0.5), 0, 1);
+  const need = clamp(Number(commodity.need ?? 0.5), 0, 1);
+  const scarcity = 1 - availability;
+
+  const warTension = clamp(Number(worldFactors?.warTension ?? 0.2), 0, 1);
+  const blight = clamp(Number(worldFactors?.blightOrDisgust ?? 0.1), 0, 1);
+  const tradeHealth = clamp(Number(worldFactors?.tradeRouteHealth ?? 0.5), 0, 1);
+  const seasonMod = Number(worldFactors?.seasonMod ?? 0);
+  const modBias = Number(worldFactors?.modBias ?? 0);
+
+  const multRaw =
+    1 +
+    scarcity * (weights.scarcity ?? 0.55) +
+    need * (weights.need ?? 0.45) +
+    distance * (weights.distancePerChunk ?? 0.08) +
+    warTension * (weights.warTension ?? 0.35) +
+    blight * (weights.blightOrDisgust ?? 0.30) +
+    tradeHealth * (weights.tradeRouteHealth ?? -0.25) +
+    seasonMod * (weights.seasonMod ?? 0.20) +
+    modBias * (weights.modBias ?? 1.0);
+
+  const minMult = Number(pricingModel?.clampMinMult ?? 0.35);
+  const maxMult = Number(pricingModel?.clampMaxMult ?? 4.5);
+  const multiplier = clamp(multRaw, minMult, maxMult);
+  const basePrice = Math.max(0.01, Number(commodity.basePrice ?? 1));
+
+  return {
+    basePrice,
+    availability: Number(availability.toFixed(3)),
+    need: Number(need.toFixed(3)),
+    scarcity: Number(scarcity.toFixed(3)),
+    distance,
+    multiplier: Number(multiplier.toFixed(3)),
+    unitPrice: Number((basePrice * multiplier).toFixed(2))
+  };
+}
+
+function advanceClock(worldClock) {
+  const prev = worldClock && typeof worldClock === 'object' ? worldClock : {};
+  const currentBlock = TIME_BLOCKS.includes(prev.timeBlock) ? prev.timeBlock : 'dusk';
+  const idx = TIME_BLOCKS.indexOf(currentBlock);
+  const nextIdx = (idx + 1) % TIME_BLOCKS.length;
+  const dayDelta = nextIdx === 0 ? 1 : 0;
+  return {
+    day: Math.max(1, Number(prev.day ?? 1)) + dayDelta,
+    timeBlock: TIME_BLOCKS[nextIdx],
+    weather: prev.weather || 'clear'
+  };
+}
+
+function runWorldTick(state, ctx = {}) {
+  const nextState = safeClone(state || {});
+  const meta = nextState.meta || (nextState.meta = {});
+  const tick = Number.isFinite(ctx.tick) ? ctx.tick : (Number(meta.turn ?? 0) + 1);
+  const seed = ctx.seed ?? meta.seed ?? 1337;
+  const branchId = ctx.branchId ?? meta.branchId ?? 'main';
+  const cullingRadius = Math.max(1, Number(ctx.cullingRadius ?? 2));
+  const maxDistantBatches = Math.max(1, Number(ctx.maxDistantBatches ?? 2));
+
+  meta.schemaVersion = meta.schemaVersion ?? 1;
+  meta.seed = seed;
+  meta.branchId = branchId;
+  meta.turn = tick;
+
+  nextState.worldClock = advanceClock(nextState.worldClock);
+
+  const table = ctx.economyTable || loadDefaultEconomyTable();
+  const pricingModel = table.pricingModel || {};
+  const econState = nextState.economy || (nextState.economy = { chunks: {}, prices: {} });
+
+  const baseChunks = Array.isArray(table.chunks) ? table.chunks : [];
+  const economyMap = new Map(baseChunks.map((c) => [c.chunkId, c]));
+
+  const activeZoneId = nextState.activeZone?.id || 'campamento';
+  const distantRegions = nextState.distantRegions || (nextState.distantRegions = {});
+  const pendingRumors = nextState.pendingRumorsAndEvents || (nextState.pendingRumorsAndEvents = []);
+
   const events = [];
-  const regionUpdates = [];
+  const worldEvents = [];
+  const economySnapshot = {};
 
-  for (const [regionId, rawRegion] of Object.entries(distantRegions)) {
-    if (!rawRegion || typeof rawRegion !== "object" || regionId === activeZoneId) {
-      continue;
+  for (const baseChunk of baseChunks) {
+    const id = baseChunk.chunkId;
+    const saved = econState.chunks[id] || {};
+    const factors = {
+      ...(baseChunk.worldFactors || {}),
+      ...(saved.worldFactors || {})
+    };
+
+    const dist = computeChunkDistance(id, activeZoneId, economyMap, baseChunk.distanceFromOrigin ?? 1);
+    const isNear = dist <= cullingRadius;
+
+    const rng = mulberry32(hashSeed(`${seed}:${branchId}:${tick}:${id}:econ`));
+    const commoditiesOut = {};
+    const pricesOut = {};
+
+    const savedComms = saved.commodities || {};
+    const baseComms = baseChunk.commodities || {};
+
+    for (const [itemKey, baseComm] of Object.entries(baseComms)) {
+      const curr = savedComms[itemKey] || baseComm;
+      const restock = Number(baseComm.restockRate ?? 0.02);
+      const consume = Number(baseComm.consumptionRate ?? 0.03);
+      const jitter = (rng() - 0.5) * (isNear ? 0.03 : 0.08);
+
+      const nextAvail = clamp(
+        Number(curr.availability ?? baseComm.availability ?? 0.5) + restock - consume + jitter,
+        0.02,
+        1
+      );
+      const nextNeed = clamp(
+        Number(curr.need ?? baseComm.need ?? 0.5) + (consume - restock) * 0.5 + (jitter * 0.4),
+        0.05,
+        1
+      );
+
+      const commNode = {
+        ...baseComm,
+        availability: Number(nextAvail.toFixed(3)),
+        need: Number(nextNeed.toFixed(3))
+      };
+      commoditiesOut[itemKey] = commNode;
+
+      const pricing = computeCommodityPrice(commNode, dist, factors, pricingModel);
+      pricesOut[itemKey] = pricing.unitPrice;
+      commoditiesOut[itemKey].unitPrice = pricing.unitPrice;
+      commoditiesOut[itemKey].multiplier = pricing.multiplier;
     }
 
-    const region = cloneState(rawRegion);
-    const minTension = clamp(
-      typeof region.minTension === "number" ? region.minTension : 1,
-      0,
-      5
-    );
-    const cooldownDuration = Math.max(
-      1,
-      Number(options.cooldownTurns ?? region.cooldownDuration) || 4
-    );
-    const dischargeStep = Math.max(
-      0.5,
-      Number(options.dischargeStep ?? region.dischargeStep) || 2.5
-    );
+    econState.chunks[id] = {
+      chunkId: id,
+      distanceFromActive: dist,
+      worldFactors: factors,
+      commodities: commoditiesOut,
+      lastTick: tick
+    };
+    econState.prices[id] = pricesOut;
+    economySnapshot[id] = { distanceFromActive: dist, prices: pricesOut };
 
-    region.tension = clamp(Number(region.tension) || minTension, minTension, 20);
-    region.cooldownTurns = Math.max(0, Number(region.cooldownTurns) || 0);
-    region.dischargeActive = Boolean(region.dischargeActive);
-    region.eventChance = clamp(
-      typeof region.eventChance === "number" ? region.eventChance : 0.35,
-      0,
-      1
-    );
-
-    const lowPool = region.lowEvents || DEFAULT_POOLS.low;
-    const mediumPool = region.mediumEvents || DEFAULT_POOLS.medium;
-    const highPool = region.highEvents || DEFAULT_POOLS.high;
-    const echoPool = region.echoEvents || DEFAULT_POOLS.echo;
-
-    let triggeredInRegion = 0;
-
-    for (let t = 0; t < ticks; t += 1) {
-      const prevBand = deriveTensionBand(region.tension);
-
-      if (region.dischargeActive || region.cooldownTurns > 0) {
-        if (region.cooldownTurns > 0) {
-          region.cooldownTurns -= 1;
+    // Simulación probabilística por lotes en regiones lejanas (fuera del radio de render)
+    if (!isNear && Object.prototype.hasOwnProperty.call(distantRegions, id) || (!isNear && id !== activeZoneId)) {
+      const reg = distantRegions[id] || (distantRegions[id] = { tension: factors.warTension ?? 0.3 });
+      const batchSlot = (tick + hashSeed(id)) % maxDistantBatches;
+      if (batchSlot === 0) {
+        const delta = (rng() - 0.45) * 0.08;
+        reg.tension = Number(clamp(Number(reg.tension ?? 0.3) + delta, 0, 1).toFixed(3));
+        if (rng() < 0.18) {
+          const rumor = {
+            eventId: `${branchId}_${seed}_t${tick}_${id}_rumor`,
+            tick,
+            seed,
+            branchId,
+            type: 'distant_region_shift',
+            chunkId: id,
+            tension: reg.tension
+          };
+          pendingRumors.push(rumor);
+          worldEvents.push(rumor);
+          events.push(rumor);
         }
-
-        region.tension = clamp(region.tension - dischargeStep, minTension, 20);
-        const nextBand = deriveTensionBand(region.tension);
-
-        if (nextBand === "low" && region.cooldownTurns === 0) {
-          region.dischargeActive = false;
-        }
-
-        const echoRoll = rng.rollDie(20);
-        if (echoRoll >= 16 && nextBand !== "low") {
-          const echoType = rng.pick(echoPool, "aftershock_skirmish");
-          triggeredInRegion += 1;
-          events.push({
-            id: `evt_${currentTurn}_${regionId}_${events.length + 1}`,
-            regionId,
-            type: echoType,
-            severity: 1,
-            roll20: echoRoll,
-            tension: Number(region.tension.toFixed(2)),
-            band: nextBand,
-            cooldownTurns: region.cooldownTurns,
-            turn: currentTurn,
-            day: currentDay,
-            timeBlock: currentTimeBlock,
-          });
-        }
-
-        region.status = nextBand;
-        continue;
-      }
-
-      const chanceBonus = (region.tension / 20) * 0.25;
-      const effectiveChance = clamp(region.eventChance + chanceBonus, 0, 0.9);
-      const triggered = rng.chance(effectiveChance);
-
-      if (triggered) {
-        const d20 = rng.rollDie(20);
-        const pressureRoll = clamp(d20 + Math.floor(region.tension / 5), 1, 20);
-
-        let eventType;
-        let severity;
-
-        if (pressureRoll >= 20) {
-          eventType = region.raidEvent || "full_raid";
-          severity = 5;
-          region.tension = 20;
-          region.dischargeActive = true;
-          region.cooldownTurns = cooldownDuration;
-        } else if (pressureRoll >= 15 || prevBand === "high") {
-          eventType = rng.pick(highPool, "armed_clashes");
-          severity = 4;
-          region.tension = clamp(region.tension + 3, minTension, 19);
-          region.dischargeActive = true;
-          region.cooldownTurns = cooldownDuration;
-        } else if (pressureRoll >= 9) {
-          eventType = rng.pick(mediumPool, "zone_dispute");
-          severity = 2;
-          region.tension = clamp(region.tension + 2, minTension, 19);
-        } else {
-          eventType = rng.pick(lowPool, "street_brawl");
-          severity = 1;
-          region.tension = clamp(region.tension + 1, minTension, 19);
-        }
-
-        region.status = deriveTensionBand(region.tension);
-        triggeredInRegion += 1;
-
-        events.push({
-          id: `evt_${currentTurn}_${regionId}_${events.length + 1}`,
-          regionId,
-          type: eventType,
-          severity,
-          roll20: d20,
-          pressureRoll,
-          tension: Number(region.tension.toFixed(2)),
-          band: region.status,
-          cooldownTurns: region.cooldownTurns,
-          turn: currentTurn,
-          day: currentDay,
-          timeBlock: currentTimeBlock,
-        });
-      } else {
-        region.tension = clamp(region.tension - 0.5, minTension, 20);
-        region.status = deriveTensionBand(region.tension);
       }
     }
-
-    region.lastTickTurn = currentTurn;
-    region.rngSnapshot = rng.snapshot();
-    distantRegions[regionId] = region;
-
-    regionUpdates.push({
-      regionId,
-      tension: Number(region.tension.toFixed(2)),
-      band: region.status,
-      cooldownTurns: region.cooldownTurns,
-      dischargeActive: region.dischargeActive,
-      triggeredEvents: triggeredInRegion,
-    });
   }
 
-  nextState.distantRegions = distantRegions;
+  const tickEvent = {
+    eventId: `${branchId}_${seed}_t${tick}_world_tick`,
+    tick,
+    seed,
+    branchId,
+    type: 'world_tick_advanced',
+    activeZoneId,
+    clock: nextState.worldClock
+  };
+  events.push(tickEvent);
+  worldEvents.push(tickEvent);
 
   return {
     nextState,
     events,
-    regionUpdates,
+    worldEvents,
+    economySnapshot
   };
 }
+
+module.exports = {
+  TIME_BLOCKS,
+  computeCommodityPrice,
+  advanceClock,
+  runWorldTick,
+  worldTick: runWorldTick
+};

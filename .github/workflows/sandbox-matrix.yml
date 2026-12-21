@@ -1,34 +1,47 @@
-name: Sandbox Simulation Matrix
+name: Mechanics and Nodes Matrix
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "core/**"
+      - "data/**"
+      - "scripts/run-mechanics-matrix.mjs"
+      - "scripts/audit-sandbox.mjs"
+      - "scripts/audit-sandbox.test.mjs"
+      - ".github/workflows/sandbox-matrix.yml"
+  pull_request:
+    paths:
+      - "core/**"
+      - "data/**"
+      - "scripts/run-mechanics-matrix.mjs"
+      - "scripts/audit-sandbox.mjs"
+      - "scripts/audit-sandbox.test.mjs"
+      - ".github/workflows/sandbox-matrix.yml"
   workflow_dispatch:
     inputs:
       seeds:
-        description: 'Semillas separadas por coma'
-        default: '1337,4242,9001'
+        description: "Semillas separadas por coma"
+        default: "1337,4242,9001"
         required: false
       ticks_per_run:
-        description: 'Ticks de simulación por escenario'
-        default: '120'
+        description: "Ticks de simulación por corrida"
+        default: "60"
         required: false
       branches:
-        description: 'Ramas o variantes de sandbox separadas por coma'
-        default: 'main,brutal_chaos,mod_pack_alpha'
-        required: false
-      sample_every:
-        description: 'Intervalo de muestreo en events.ndjson'
-        default: '15'
+        description: "Ramas o perfiles separados por coma"
+        default: "main,brutal_chaos,mod_pack_alpha,economy_stress"
         required: false
   schedule:
-    - cron: '0 6 * * *'
+    - cron: "0 6 * * *"
 
 permissions:
   contents: read
 
 jobs:
-  sandbox-matrix:
+  mechanics-and-nodes:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,218 +49,24 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
-          cache-dependency-lockfile: false
+          node-version: "22"
 
-      - name: Run multi-scenario sandbox & Enemy AI runner
-        id: sim
-        shell: bash
+      - name: Run mechanics, AI, economy, and node coverage matrix
         env:
-          SANDBOX_SEEDS: ${{ inputs.seeds }}
-          SANDBOX_TICKS: ${{ inputs.ticks_per_run }}
-          SANDBOX_BRANCHES: ${{ inputs.branches }}
-          SANDBOX_SAMPLE_EVERY: ${{ inputs.sample_every }}
-        run: |
-          set -euo pipefail
-          node - <<'EOF'
-          const fs = require('fs');
-          const path = require('path');
+          MATRIX_SEEDS: ${{ inputs.seeds || '1337,4242,9001' }}
+          MATRIX_TICKS: ${{ inputs.ticks_per_run || '60' }}
+          MATRIX_BRANCHES: ${{ inputs.branches || 'main,brutal_chaos,mod_pack_alpha,economy_stress' }}
+        run: node scripts/run-mechanics-matrix.mjs
 
-          const outDir = 'artifacts/sandbox-run';
-          fs.mkdirSync(outDir, { recursive: true });
-
-          const seeds = (process.env.SANDBOX_SEEDS || '1337,4242,9001')
-            .split(',').map((s) => Number(s.trim())).filter((n) => !Number.isNaN(n));
-          const ticks = Math.max(1, Number(process.env.SANDBOX_TICKS || '120') || 120);
-          const branches = (process.env.SANDBOX_BRANCHES || 'main,brutal_chaos,mod_pack_alpha')
-            .split(',').map((s) => s.trim()).filter(Boolean);
-          const sampleEvery = Math.max(1, Number(process.env.SANDBOX_SAMPLE_EVERY || '15') || 15);
-
-          const safeRequire = (rel) => {
-            const full = path.resolve(rel);
-            if (!fs.existsSync(full)) return { ok: false, error: 'missing_file', mod: null, keys: [] };
-            try {
-              const mod = require(full);
-              const keys = mod && typeof mod === 'object' ? Object.keys(mod) : [typeof mod];
-              return { ok: true, error: null, mod, keys };
-            } catch (err) {
-              return { ok: false, error: err.message, mod: null, keys: [] };
-            }
-          };
-
-          const loaded = {
-            index: safeRequire('core/index.js'),
-            worldTick: safeRequire('core/engine/worldTick.js'),
-            enemyAi: safeRequire('core/rules/enemy_ai.js'),
-            detection: safeRequire('core/rules/detection.js'),
-            stealth: safeRequire('core/rules/stealth_control.js'),
-            sanityDisgust: safeRequire('core/rules/sanity_disgust.js'),
-            schema: safeRequire('core/state/schema.js'),
-            clone: safeRequire('core/state/clone.js'),
-            logger: safeRequire('core/engine/logger.js'),
-            autotest: safeRequire('core/engine/autotest_logger.js'),
-            modLoader: safeRequire('core/mods/modLoader.js')
-          };
-
-          const pickFn = (mod, names) => {
-            if (!mod) return null;
-            for (const n of names) {
-              if (typeof mod[n] === 'function') return mod[n];
-            }
-            return typeof mod === 'function' ? mod : null;
-          };
-
-          const tickFn = pickFn(loaded.worldTick.mod, ['runWorldTick', 'worldTick', 'stepWorld', 'tick']);
-          const aiFn = pickFn(loaded.enemyAi.mod, [
-            'stepEnemyAI', 'evaluateEnemyAI', 'updateEnemies', 'enemyAI',
-            'runEnemyAI', 'decideEnemyAction', 'tickEnemyAI', 'processEnemies'
-          ]);
-          const disgustFnDetected =
-            typeof loaded.sanityDisgust.mod?.resolveDisgustForWitnesses === 'function';
-
-          const modPacksResult = loaded.modLoader.ok && typeof loaded.modLoader.mod.loadModPacks === 'function'
-            ? loaded.modLoader.mod.loadModPacks('mods', 1)
-            : { packs: [], warnings: ['modLoader_unavailable'] };
-
-          const eventsStream = fs.createWriteStream(path.join(outDir, 'events.ndjson'));
-          const matrixSummary = [];
-
-          for (const branchId of branches) {
-            for (const seed of seeds) {
-              const runId = `${branchId}__seed_${seed}`;
-              const isChaos = branchId === 'brutal_chaos';
-              const state = {
-                meta: { schemaVersion: 1, seed, branchId, parentBranchId: 'main', turn: 0, phase: 'sandbox' },
-                worldClock: { day: 1, timeBlock: 'dusk', weather: 'clear' },
-                player: {
-                  id: 'player',
-                  position: { zoneId: 'sector_01', x: 0, y: 0 },
-                  hp: { current: 20, max: 20 },
-                  sanity: isChaos ? 20 : 85,
-                  insanity: isChaos ? 80 : 15,
-                  stealthState: 'hidden',
-                  extraDice: ['1d6']
-                },
-                activeZone: {
-                  id: 'sector_01',
-                  adjacentZoneIds: ['sector_02'],
-                  grid: { width: 16, height: 16, obstacles: [], interactiveProps: [] },
-                  enemies: [
-                    { id: 'e_sent', archetype: 'sentient', position: { x: 4, y: 2 }, hp: { current: 12, max: 12 }, awareness: { level: 'ignorante', meter: 0, hasLineOfSight: false }, disgust: { meter: 0, threshold: 50, lastCheck: null }, conditions: [], captured: false },
-                    { id: 'e_hunt', archetype: 'intelligent', position: { x: 6, y: 4 }, hp: { current: 15, max: 15 }, awareness: { level: 'sospechoso', meter: 25, hasLineOfSight: false }, disgust: { meter: 10, threshold: 50, lastCheck: null }, conditions: [], captured: false },
-                    { id: 'e_beast', archetype: 'animal', position: { x: 8, y: 1 }, hp: { current: 18, max: 18 }, awareness: { level: 'ignorante', meter: 0, hasLineOfSight: false }, disgust: { meter: 0, threshold: 50, lastCheck: null }, conditions: [], captured: false }
-                  ]
-                },
-                distantRegions: {
-                  perimetro_norte: { tension: 0.2 },
-                  camino_llano: { tension: 0.35 }
-                },
-                pendingRumorsAndEvents: []
-              };
-
-              let tickErrors = 0;
-              let aiErrors = 0;
-              let aiInvocations = 0;
-              let brutalExecutions = 0;
-              let disgustChecksTriggered = 0;
-              let contractEventsCount = 0;
-
-              for (let t = 1; t <= ticks; t++) {
-                state.meta.turn = t;
-                const ctx = { eventId: `${runId}_t${t}`, tick: t, seed, branchId, packs: modPacksResult.packs };
-
-                if (tickFn) {
-                  try {
-                    const res = tickFn(state, ctx);
-                    if (res && res.nextState) Object.assign(state, res.nextState);
-                  } catch (e) {
-                    tickErrors++;
-                  }
-                }
-                if (aiFn) {
-                  try {
-                    const aiRes = aiFn(state, ctx);
-                    if (aiRes && aiRes.nextState) Object.assign(state, aiRes.nextState);
-                    aiInvocations++;
-                  } catch (e) {
-                    aiErrors++;
-                  }
-                }
-                if (t % sampleEvery === 0 || t === 1 || t === ticks) {
-                  eventsStream.write(JSON.stringify({
-                    eventId: ctx.eventId,
-                    tick: t,
-                    seed,
-                    branchId,
-                    aiInvocations,
-                    aiErrors,
-                    tickErrors,
-                    brutalExecutions,
-                    disgustFnDetected,
-                    disgustChecksTriggered,
-                    contractEventsCount,
-                    enemyCount: state.activeZone.enemies.length
-                  }) + '\n');
-                }
-              }
-
-              matrixSummary.push({
-                runId,
-                branchId,
-                seed,
-                ticks,
-                tickFnDetected: Boolean(tickFn),
-                aiFnDetected: Boolean(aiFn),
-                aiInvocations,
-                tickErrors,
-                aiErrors,
-                brutalExecutions,
-                disgustFnDetected,
-                disgustChecksTriggered,
-                contractEventsCount
-              });
-            }
-          }
-
-          eventsStream.end();
-          const generatedAt = new Date().toISOString();
-          const summary = {
-            generatedAt,
-            modPacks: modPacksResult,
-            modules: Object.fromEntries(
-              Object.entries(loaded).map(([k, v]) => [k, { ok: v.ok, error: v.error, keys: v.keys }])
-            ),
-            runs: matrixSummary
-          };
-          fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
-          fs.writeFileSync(path.join(outDir, 'summary_2.json'), JSON.stringify(summary, null, 2));
-          fs.writeFileSync(path.join(outDir, 'items_audit.json'), JSON.stringify({
-            generatedAt,
-            runs: matrixSummary.map(({ runId }) => ({
-              runId,
-              status: 'not_implemented',
-              items: []
-            }))
-          }, null, 2));
-          fs.writeFileSync(path.join(outDir, 'contracts_audit.json'), JSON.stringify({
-            generatedAt,
-            runs: matrixSummary.map(({ runId, contractEventsCount }) => ({
-              runId,
-              contractEventsCount,
-              contracts: [{ name: 'contract_system', status: 'not_implemented' }]
-            }))
-          }, null, 2));
-          console.log(`Completed ${matrixSummary.length} sandbox runs.`);
-          EOF
-
-      - name: Audit sandbox reports
+      - name: Audit mechanics reports
         if: always()
-        run: node scripts/audit-sandbox.mjs artifacts/sandbox-run
+        run: node scripts/audit-sandbox.mjs artifacts/mechanics-matrix
 
-      - name: Upload sandbox logs & matrix artifacts
+      - name: Upload AI troubleshooting digest
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sandbox-matrix-logs-${{ github.run_id }}
-          path: artifacts/sandbox-run/
-          retention-days: 14
+          name: mechanics-nodes-digest-${{ github.run_id }}
+          path: artifacts/mechanics-matrix/
+          if-no-files-found: warn
+          retention-days: 30
