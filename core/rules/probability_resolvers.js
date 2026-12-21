@@ -6,6 +6,7 @@ import {
   clamp,
   clampProbability,
   normalizeProbabilityInputs,
+  normalizeSeed,
   PROBABILITY_TABLE_VERSION,
 } from "../data/probability_tables.js";
 
@@ -57,8 +58,8 @@ export function resolveStealthProbability(input = {}) {
 
 export function resolveExecutionProbability(input = {}) {
   const normalized = normalizeProbabilityInputs(input);
-  const chainCount = Math.max(1, Math.trunc(Number(input.chainCount) || 1));
-  const brutal = input.mode === "brutal_execution" || chainCount > 1;
+  const chainCount = clamp(Math.trunc(Number(input.chainCount) || 1), 1, 1000);
+  const brutal = input.mode === "brutal_execution" || input.mode === "brutal_chaos" || chainCount > 1;
   const allowed = !brutal || normalized.insanity >= 50;
   if (!allowed) {
     return {
@@ -112,6 +113,7 @@ export function resolveSubmissionProbability(input = {}) {
 
 export function resolveDisgustProbability(input = {}) {
   const normalized = normalizeProbabilityInputs(input);
+  const witnessRadius = clamp(Number(input.witnessRadius) || 7, 1, 100);
   const witness = input.witness || {};
   if (witness.immune || input.immuneToVomiting) {
     return {
@@ -137,7 +139,7 @@ export function resolveDisgustProbability(input = {}) {
       edgeCase: "blind_witness",
     };
   }
-  if (witness.outOfRange || normalized.distance > clamp(Number(input.witnessRadius) || 7, 1, 100)) {
+  if (witness.outOfRange || normalized.distance > witnessRadius) {
     return {
       tableVersion: PROBABILITY_TABLE_VERSION,
       kind: "disgust",
@@ -151,8 +153,8 @@ export function resolveDisgustProbability(input = {}) {
   }
 
   const brutality = clamp(Number(input.brutality) || 75, 10, 100);
-  const chainCount = Math.max(1, Math.trunc(Number(input.chainCount) || 1));
-  const distanceFactor = clamp(1 - normalized.distance / Math.max(1, Number(input.witnessRadius) || 7), 0, 1);
+  const chainCount = clamp(Math.trunc(Number(input.chainCount) || 1), 1, 1000);
+  const distanceFactor = clamp(1 - normalized.distance / witnessRadius, 0, 1);
   const extra = [
     { additive: (brutality - 50) * 0.003, multiplicative: 0.88 + brutality / 800 },
     { additive: normalized.witnessCount > 1 ? Math.min(0.12, normalized.witnessCount * 0.02) : 0, multiplicative: 1 },
@@ -172,14 +174,17 @@ export function resolveDisgustProbability(input = {}) {
 }
 
 export function resolveProbabilisticCheck(input = {}) {
-  const seed = Number(input.seed) >>> 0;
+  const seed = normalizeSeed(input.seed);
   const kind = input.kind || "stealth";
+  const branchId = typeof input.branchId === "string" && input.branchId.trim()
+    ? input.branchId.trim()
+    : "main";
   const probabilityInput = resolveStealthProbability(input);
   let resolution;
 
   if (kind === "execution_normal" || kind === "normal_execution") {
     resolution = resolveExecutionProbability({ ...input, mode: "normal_execution" });
-  } else if (kind === "execution_brutal" || kind === "brutal_execution") {
+  } else if (kind === "execution_brutal" || kind === "brutal_execution" || kind === "brutal_chaos") {
     resolution = resolveExecutionProbability({ ...input, mode: "brutal_execution" });
   } else if (kind === "submission" || kind === "grapple_submit") {
     resolution = resolveSubmissionProbability({ ...input, mode: "grapple_submit" });
@@ -191,17 +196,20 @@ export function resolveProbabilisticCheck(input = {}) {
     resolution = probabilityInput;
   }
 
-  const rng = createSeededRoller(seed || 1337, kind);
+  const rng = createSeededRoller(seed, `${branchId}:${kind}`);
   const d20 = rng.rollDie(20);
-  const extraDie = kind.includes("execution") ? rng.rollDie(6) : null;
+  const extraDie = kind.includes("execution") || kind === "brutal_chaos" ? rng.rollDie(6) : null;
   const probabilityRoll = rng.nextFloat();
 
-  let success = probabilityRoll <= resolution.probability;
-  if (kind === "submission" && d20 === 1) success = false;
-  if (d20 === 20) success = true;
+  const checkUnavailable = resolution.allowed === false || Boolean(resolution.edgeCase);
+  let success = !checkUnavailable && probabilityRoll <= resolution.probability;
+  const isSubmission = ["submission", "grapple_submit"].includes(kind);
+  if (isSubmission && d20 === 1) success = false;
+  if (!checkUnavailable && d20 === 20) success = true;
 
   return {
-    seed: seed || 1337,
+    seed,
+    branchId,
     kind,
     resolution,
     probability: resolution.probability,

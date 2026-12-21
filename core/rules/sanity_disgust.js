@@ -1,14 +1,25 @@
 // core/rules/sanity_disgust.js
 import { cloneState } from "../state/clone.js";
+import { createRng } from "../dice/rng.js";
+import {
+  MAX_DISTANCE,
+  clamp as clampInput,
+  normalizeSeed,
+} from "../data/probability_tables.js";
 import { hasLineOfSight } from "./detection.js";
 import { resolveDisgustProbability } from "./probability_resolvers.js";
 
 function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
+  return clampInput(value, min, max);
 }
 
 function manhattanDistance(a, b) {
-  return Math.abs((a.x ?? 0) - (b.x ?? 0)) + Math.abs((a.y ?? 0) - (b.y ?? 0));
+  const ax = Number(a?.x ?? 0);
+  const ay = Number(a?.y ?? 0);
+  const bx = Number(b?.x ?? 0);
+  const by = Number(b?.y ?? 0);
+  if (![ax, ay, bx, by].every(Number.isFinite)) return MAX_DISTANCE;
+  return clampInput(Math.abs(ax - bx) + Math.abs(ay - by), 0, MAX_DISTANCE);
 }
 
 export function evaluateInsanityAccess(player, options = {}) {
@@ -68,6 +79,11 @@ export function stabilizeSanity(state, options = {}) {
 export function resolveDisgustForWitnesses(state, roller, options = {}) {
   const nextState = cloneState(state);
   const access = evaluateInsanityAccess(nextState.player, options);
+  const seed = normalizeSeed(options.seed ?? nextState.meta?.seed);
+  const branchId = typeof options.branchId === "string" && options.branchId.trim()
+    ? options.branchId.trim()
+    : nextState.meta?.branchId || "main";
+  const tick = Math.trunc(clamp(options.tick ?? nextState.meta?.turn ?? 0, 0, Number.MAX_SAFE_INTEGER));
 
   if (options.actionExecuted === false || !access.allowed) {
     return {
@@ -76,22 +92,24 @@ export function resolveDisgustForWitnesses(state, roller, options = {}) {
       disgustChecks: [],
       triggeredVomiting: [],
       triggeredTerror: [],
+      events: [],
       mentalDelta: { sanityDelta: 0, insanityDelta: 0 },
     };
   }
 
   const origin = options.origin ?? nextState.player.position;
-  const witnessRadius = Math.max(1, Number(options.witnessRadius) || 7);
+  const witnessRadius = clamp(Number(options.witnessRadius) || 7, 1, 100);
   const brutality = clamp(Number(options.brutality) || 75, 10, 100);
-  const baseDc = Number(options.baseDc) || 12;
-  const excludeIds = new Set(options.excludeEnemyIds || []);
+  const baseDc = clamp(Number(options.baseDc) || 12, 1, 40);
+  const excludeIds = new Set(Array.isArray(options.excludeEnemyIds) ? options.excludeEnemyIds : []);
   const obstacles = nextState.activeZone?.grid?.obstacles || [];
 
   const disgustChecks = [];
   const triggeredVomiting = [];
   const triggeredTerror = [];
-  const blindWitnessIds = new Set(options.blindWitnessIds || []);
-  const immuneWitnessIds = new Set(options.immuneToVomitingIds || []);
+  const events = [];
+  const blindWitnessIds = new Set(Array.isArray(options.blindWitnessIds) ? options.blindWitnessIds : []);
+  const immuneWitnessIds = new Set(Array.isArray(options.immuneToVomitingIds) ? options.immuneToVomitingIds : []);
   const witnessCount = nextState.activeZone?.enemies?.filter((enemy) =>
     enemy?.alive &&
     !enemy.captured &&
@@ -99,18 +117,50 @@ export function resolveDisgustForWitnesses(state, roller, options = {}) {
     manhattanDistance(origin, enemy.position) <= witnessRadius
   ).length || 0;
 
+  function emitEvent(event) {
+    events.push({
+      ...event,
+      eventId: `${branchId}_${seed}_t${tick}_${event.witnessId}_${event.type}`,
+      tick,
+      seed,
+      branchId,
+    });
+  }
+
   for (const enemy of nextState.activeZone?.enemies || []) {
-    if (!enemy.alive || enemy.captured || excludeIds.has(enemy.id)) {
+    if (!enemy || !enemy.alive || enemy.captured || excludeIds.has(enemy.id)) {
       continue;
     }
 
     const dist = manhattanDistance(origin, enemy.position);
     if (dist > witnessRadius) {
+      emitEvent({
+        type: "disgust_witness_skipped",
+        witnessId: enemy.id,
+        reason: "out_of_range",
+        distance: dist,
+      });
+      continue;
+    }
+
+    if (blindWitnessIds.has(enemy.id) || enemy.blind === true) {
+      emitEvent({
+        type: "disgust_witness_skipped",
+        witnessId: enemy.id,
+        reason: "blind",
+        distance: dist,
+      });
       continue;
     }
 
     const seesEvent = hasLineOfSight(enemy.position, origin, obstacles);
     if (!seesEvent) {
+      emitEvent({
+        type: "disgust_witness_skipped",
+        witnessId: enemy.id,
+        reason: "no_line_of_sight",
+        distance: dist,
+      });
       continue;
     }
 
@@ -138,15 +188,17 @@ export function resolveDisgustForWitnesses(state, roller, options = {}) {
       brutality,
       chainCount: access.effectiveChain,
       witness: {
-        blind: blindWitnessIds.has(enemy.id) || enemy.blind === true,
         immune: immuneWitnessIds.has(enemy.id) || enemy.immuneToVomiting === true,
       },
     });
 
     const dc = baseDc + Math.floor(brutality / 30) + (access.effectiveChain > 1 ? 2 : 0);
-    const d20 = roller ? roller.rollDie(20) : 10;
+    const checkRng = createRng(seed, `disgust:${branchId}:${tick}:${enemy.id}`);
+    const d20 = checkRng.rollDie(20);
     const total = d20 + nerveMod;
     const passed = total >= dc && newDisgust < 85;
+    const immuneToVomiting =
+      immuneWitnessIds.has(enemy.id) || enemy.immuneToVomiting === true;
 
     enemy.disgust = {
       meter: newDisgust,
@@ -162,6 +214,8 @@ export function resolveDisgustForWitnesses(state, roller, options = {}) {
           enemy.conditions.push("aterrorizado");
         }
         triggeredTerror.push(enemy.id);
+      } else if (immuneToVomiting) {
+        outcome = "resiste_inmunidad";
       } else {
         outcome = "nauseas_vomito";
         if (!enemy.conditions.includes("nauseas_vomito")) {
@@ -185,6 +239,16 @@ export function resolveDisgustForWitnesses(state, roller, options = {}) {
       probabilityTable,
       outcome,
     });
+    emitEvent({
+      type: "disgust_witness_resolved",
+      witnessId: enemy.id,
+      distance: dist,
+      outcome,
+      passed,
+      d20,
+      dc,
+      probability: probabilityTable.probability,
+    });
   }
 
   const witnessImpact = (triggeredVomiting.length + triggeredTerror.length) * 3;
@@ -200,6 +264,7 @@ export function resolveDisgustForWitnesses(state, roller, options = {}) {
     disgustChecks,
     triggeredVomiting,
     triggeredTerror,
+    events,
     mentalDelta: { sanityDelta, insanityDelta },
   };
 }

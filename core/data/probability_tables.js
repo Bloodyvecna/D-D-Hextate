@@ -67,6 +67,9 @@ export const CHAIN_MODIFIERS = Object.freeze({
   3: { additive: -0.16, multiplicative: 0.84 },
 });
 
+export const MAX_WITNESS_COUNT = 1000;
+export const MAX_DISTANCE = 10000;
+
 export function clampProbability(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return 0;
@@ -77,6 +80,13 @@ export function clamp(value, min = 0, max = 100) {
   const number = Number(value);
   if (!Number.isFinite(number)) return min;
   return Math.max(min, Math.min(max, number));
+}
+
+export function normalizeSeed(seed, fallback = 1337) {
+  const number = Number(seed);
+  if (!Number.isFinite(number)) return fallback;
+  const normalized = Math.trunc(number) >>> 0;
+  return normalized || fallback;
 }
 
 export function normalizeProbabilityInputs(input = {}) {
@@ -104,11 +114,16 @@ export function normalizeProbabilityInputs(input = {}) {
 
   const sanity = clamp(input.sanity ?? 100 - clamp(input.insanity ?? 0, 0, 100), 0, 100);
   const insanity = clamp(input.insanity ?? 100 - sanity, 0, 100);
-  const insanityTier = input.insanityTier || (
-    insanity >= 90 ? "impulso_descontrolado" :
-    insanity >= 75 ? "inestable" :
-    insanity >= 50 ? "desinhibido" : "lucido"
-  );
+  const validInsanityTiers = ["lucido", "desinhibido", "inestable", "impulso_descontrolado"];
+  const insanityTier = validInsanityTiers.includes(input.insanityTier)
+    ? input.insanityTier
+    : insanity >= 90
+      ? "impulso_descontrolado"
+      : insanity >= 75
+        ? "inestable"
+        : insanity >= 50
+          ? "desinhibido"
+          : "lucido";
 
   return Object.freeze({
     actorState: ["ignorante", "sospechoso", "buscando", "alerta", "herido", "oculto", "flanqueado"].includes(input.actorState)
@@ -124,9 +139,8 @@ export function normalizeProbabilityInputs(input = {}) {
       ? input.coverFactor : "sin_cobertura",
     sanity,
     insanity,
-    insanityTier: ["lucido", "desinhibido", "inestable", "impulso_descontrolado"].includes(insanityTier)
-      ? insanityTier : "lucido",
-    witnessCount: Math.max(0, Math.trunc(Number(input.witnessCount) || 0)),
-    distance: Math.max(0, Number(input.distance) || 0),
+    insanityTier,
+    witnessCount: clamp(Math.trunc(Number(input.witnessCount) || 0), 0, MAX_WITNESS_COUNT),
+    distance: clamp(input.distance ?? 0, 0, MAX_DISTANCE),
   });
 }

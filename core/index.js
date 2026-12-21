@@ -235,6 +235,7 @@ export function createGameCore(config = {}) {
       mechanicResult.disgustChecks = disgustResults;
       mechanicResult.triggeredVomiting = disgustOut.triggeredVomiting;
       mechanicResult.triggeredTerror = disgustOut.triggeredTerror;
+      mechanicResult.disgustEvents = disgustOut.events;
 
       logger.info(
         "sanity_disgust",
