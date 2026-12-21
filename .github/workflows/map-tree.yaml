@@ -15,10 +15,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Generate repo tree TXT
+      - name: Generate repo_tree_2.txt
         env:
           MAX_DEPTH: ${{ inputs.max_depth }}
         run: |
+          rm -f repo_tree.txt
           {
             echo "repo: ${GITHUB_REPOSITORY}"
             echo "ref: ${GITHUB_REF_NAME}"
@@ -38,11 +39,25 @@ jobs:
                 find . -path './.git' -prune -o -path './node_modules' -prune -o -print | sort
               fi
             fi
-          } > repo_tree.txt
+          } > repo_tree_2.txt
+
+      - name: Validate repo_tree_2.txt
+        run: |
+          set -euo pipefail
+          test -s repo_tree_2.txt
+          grep -q '^repo: .\+' repo_tree_2.txt
+          grep -q '^ref: .\+' repo_tree_2.txt
+          grep -q '^sha: .\+' repo_tree_2.txt
+          grep -q '^generated_utc: .\+' repo_tree_2.txt
+          grep -qx -- '---' repo_tree_2.txt
+          if [ -e repo_tree.txt ]; then
+            echo 'Legacy repo_tree.txt must not remain.' >&2
+            exit 1
+          fi
 
       - name: Upload tree artifact
         uses: actions/upload-artifact@v4
         with:
-          name: repo-tree-${{ github.run_id }}
-          path: repo_tree.txt
+          name: repo-tree-${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: repo_tree_2.txt
           if-no-files-found: error

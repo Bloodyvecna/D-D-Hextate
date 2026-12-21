@@ -133,7 +133,8 @@ jobs:
             'runEnemyAI', 'decideEnemyAction', 'tickEnemyAI', 'processEnemies'
           ]);
           const disgustFn = pickFn(loaded.sanityDisgust.mod, [
-            'evaluateDisgustCheck', 'runDisgustCheck', 'applyDisgust', 'checkSanityDisgust'
+            'resolveDisgustForWitnesses', 'evaluateDisgustCheck', 'runDisgustCheck',
+            'applyDisgust', 'checkSanityDisgust'
           ]);
 
           const buildRegistry = () => {
@@ -412,10 +413,56 @@ jobs:
             -not -path "./artifacts/*" -not -path "./.git/*" \
             -exec cp --parents {} artifacts/sandbox-run/collected-logs/ \; || true
 
+      - name: Print final sandbox run summary
+        if: always()
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const summary = JSON.parse(fs.readFileSync('artifacts/sandbox-run/summary.json', 'utf8'));
+          const rows = summary.runs.map((run) => ({
+            runId: run.runId,
+            modLoaderOk: summary.modules?.modLoader?.ok ?? false,
+            disgustFnDetected: run.disgustFnDetected,
+            brutalExecutions: run.brutalExecutions,
+            disgustChecksTriggered: run.disgustChecksTriggered,
+            contractEventsCount: run.contractEventsCount
+          }));
+          const failures = [];
+          if (summary.modules?.modLoader?.ok === false) {
+            failures.push('modules.modLoader.ok is false');
+          }
+          for (const run of summary.runs) {
+            if (run.disgustFnDetected === false && run.disgustChecksTriggered > 0) {
+              failures.push(`${run.runId}: disgust checks triggered without a detected function`);
+            }
+          }
+          const columns = [
+            ['runId', 'runId'],
+            ['modLoaderOk', 'modLoader.ok'],
+            ['disgustFnDetected', 'disgustFnDetected'],
+            ['brutalExecutions', 'brutalExecutions'],
+            ['disgustChecksTriggered', 'disgustChecksTriggered'],
+            ['contractEventsCount', 'contractEventsCount']
+          ];
+          const widths = columns.map(([key, title]) =>
+            Math.max(title.length, ...rows.map((row) => String(row[key]).length))
+          );
+          const formatRow = (values) =>
+            values.map((value, index) => String(value).padEnd(widths[index])).join(' | ');
+          console.log(formatRow(columns.map(([, title]) => title)));
+          console.log(widths.map((width) => '-'.repeat(width)).join('-+-'));
+          for (const row of rows) {
+            console.log(formatRow(columns.map(([key]) => row[key])));
+          }
+          if (failures.length > 0) {
+            throw new Error(failures.join('\n'));
+          }
+          EOF
+
       - name: Upload sandbox logs & matrix artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: sandbox-matrix-logs-${{ github.run_id }}
+          name: sandbox-matrix-logs-${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/sandbox-run/
           retention-days: 14

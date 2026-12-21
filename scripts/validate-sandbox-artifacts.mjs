@@ -13,6 +13,7 @@ const digest = readJson("digest.json");
 
 const rows = summary.runs.map((run) => ({
   runId: run.runId,
+  modLoaderOk: summary.modules?.modLoader?.ok ?? false,
   tickErrors: run.tickErrors,
   aiErrors: run.aiErrors,
   brutalExecutions: run.brutalExecutions,
@@ -25,6 +26,7 @@ const rows = summary.runs.map((run) => ({
 }));
 const columns = [
   ["runId", "runId"],
+  ["modLoaderOk", "modLoader.ok"],
   ["tickErrors", "tickErrors"],
   ["aiErrors", "aiErrors"],
   ["brutalExecutions", "brutalExecutions"],
