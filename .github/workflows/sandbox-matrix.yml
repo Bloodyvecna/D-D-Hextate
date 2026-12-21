@@ -1,0 +1,216 @@
+name: Sandbox Simulation Matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: 'Semillas separadas por coma'
+        default: '1337,4242,9001'
+        required: false
+      ticks_per_run:
+        description: 'Ticks de simulación por escenario'
+        default: '120'
+        required: false
+      branches:
+        description: 'Ramas o variantes de sandbox separadas por coma'
+        default: 'main,brutal_chaos,mod_pack_alpha'
+        required: false
+  schedule:
+    - cron: '0 6 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache-dependency-lockfile: false
+
+      - name: Inspect available core & mod hooks
+        id: probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/sandbox-run
+          node -e '
+            const fs = require("fs");
+            const targets = [
+              "core/index.js",
+              "core/engine/worldTick.js",
+              "core/engine/logger.js",
+              "core/engine/autotest_logger.js",
+              "core/rules/enemy_ai.js",
+              "core/rules/detection.js",
+              "core/rules/stealth_control.js",
+              "core/rules/sanity_disgust.js",
+              "core/state/schema.js",
+              "core/state/clone.js"
+            ];
+            const report = targets.map(p => ({ path: p, exists: fs.existsSync(p) }));
+            fs.writeFileSync("artifacts/sandbox-run/probe.json", JSON.stringify(report, null, 2));
+            console.log(JSON.stringify(report, null, 2));
+          '
+
+      - name: Run multi-scenario sandbox & Enemy AI runner
+        id: sim
+        shell: bash
+        env:
+          SANDBOX_SEEDS: ${{ inputs.seeds }}
+          SANDBOX_TICKS: ${{ inputs.ticks_per_run }}
+          SANDBOX_BRANCHES: ${{ inputs.branches }}
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+
+          const outDir = 'artifacts/sandbox-run';
+          fs.mkdirSync(outDir, { recursive: true });
+
+          const seeds = (process.env.SANDBOX_SEEDS || '1337,4242,9001')
+            .split(',').map(s => Number(s.trim())).filter(n => !Number.isNaN(n));
+          const ticks = Math.max(1, Number(process.env.SANDBOX_TICKS || '120') || 120);
+          const branches = (process.env.SANDBOX_BRANCHES || 'main,brutal_chaos,mod_pack_alpha')
+            .split(',').map(s => s.trim()).filter(Boolean);
+
+          const safeRequire = (rel) => {
+            const full = path.resolve(rel);
+            if (!fs.existsSync(full)) return { ok: false, error: 'missing_file', mod: null };
+            try {
+              return { ok: true, error: null, mod: require(full) };
+            } catch (err) {
+              return { ok: false, error: err.message, mod: null };
+            }
+          };
+
+          const loaded = {
+            index: safeRequire('core/index.js'),
+            worldTick: safeRequire('core/engine/worldTick.js'),
+            enemyAi: safeRequire('core/rules/enemy_ai.js'),
+            detection: safeRequire('core/rules/detection.js'),
+            stealth: safeRequire('core/rules/stealth_control.js'),
+            sanityDisgust: safeRequire('core/rules/sanity_disgust.js'),
+            schema: safeRequire('core/state/schema.js'),
+            clone: safeRequire('core/state/clone.js'),
+            logger: safeRequire('core/engine/logger.js'),
+            autotest: safeRequire('core/engine/autotest_logger.js')
+          };
+
+          const modDirs = ['mods', 'data'].filter(d => fs.existsSync(d));
+          const eventsStream = fs.createWriteStream(path.join(outDir, 'events.ndjson'));
+          const matrixSummary = [];
+
+          const pickFn = (mod, names) => {
+            if (!mod) return null;
+            for (const n of names) {
+              if (typeof mod[n] === 'function') return mod[n];
+            }
+            return typeof mod === 'function' ? mod : null;
+          };
+
+          const tickFn = pickFn(loaded.worldTick.mod, ['runWorldTick', 'worldTick', 'stepWorld', 'tick']);
+          const aiFn = pickFn(loaded.enemyAi.mod, ['stepEnemyAI', 'evaluateEnemyAI', 'updateEnemies', 'enemyAI']);
+
+          for (const branchId of branches) {
+            for (const seed of seeds) {
+              const runId = `${branchId}__seed_${seed}`;
+              const state = {
+                meta: { schemaVersion: 1, seed, branchId, parentBranchId: 'main', turn: 0, phase: 'sandbox' },
+                player: { hp: 20, sanity: branchId === 'brutal_chaos' ? 20 : 85, insanity: branchId === 'brutal_chaos' ? 80 : 15, stealthState: 'hidden' },
+                activeZone: {
+                  id: 'sector_01',
+                  enemies: [
+                    { id: 'e_sent', archetype: 'sentient', awareness: 'ignorante', disgust: 0, hp: 12 },
+                    { id: 'e_hunt', archetype: 'intelligent', awareness: 'sospechoso', disgust: 10, hp: 15 },
+                    { id: 'e_beast', archetype: 'animal', awareness: 'ignorante', disgust: 0, hp: 18 }
+                  ]
+                },
+                distantRegions: { perimetro_norte: { tension: 0.2 }, camino_llano: { tension: 0.35 } },
+                modHooks: { unlimitedSandbox: true, modDirs }
+              };
+
+              let tickErrors = 0;
+              let aiErrors = 0;
+              let aiInvocations = 0;
+
+              for (let t = 1; t <= ticks; t++) {
+                state.meta.turn = t;
+                if (tickFn) {
+                  try {
+                    const res = tickFn(state, { tick: t, seed, branchId });
+                    if (res && res.nextState) Object.assign(state, res.nextState);
+                  } catch (e) {
+                    tickErrors++;
+                  }
+                }
+                if (aiFn) {
+                  try {
+                    aiFn(state, { tick: t, seed, branchId });
+                    aiInvocations++;
+                  } catch (e) {
+                    aiErrors++;
+                  }
+                }
+                if (t % 15 === 0 || t === 1 || t === ticks) {
+                  eventsStream.write(JSON.stringify({
+                    eventId: `${runId}_t${t}`,
+                    tick: t,
+                    seed,
+                    branchId,
+                    aiInvocations,
+                    aiErrors,
+                    tickErrors,
+                    enemyCount: state.activeZone.enemies.length
+                  }) + '\n');
+                }
+              }
+
+              matrixSummary.push({
+                runId,
+                branchId,
+                seed,
+                ticks,
+                tickFnDetected: Boolean(tickFn),
+                aiFnDetected: Boolean(aiFn),
+                aiInvocations,
+                tickErrors,
+                aiErrors
+              });
+            }
+          }
+
+          eventsStream.end();
+          fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify({
+            generatedAt: new Date().toISOString(),
+            modDirs,
+            modules: Object.fromEntries(Object.entries(loaded).map(([k, v]) => [k, { ok: v.ok, error: v.error }])),
+            runs: matrixSummary
+          }, null, 2));
+          console.log(`Completed ${matrixSummary.length} sandbox runs.`);
+          EOF
+
+      - name: Collect existing repo logs if present
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifacts/sandbox-run/collected-logs
+          find . -maxdepth 4 -type f \( -name "*.log" -o -name "*log*.json" -o -name "*autotest*" \) \
+            -not -path "./artifacts/*" -not -path "./.git/*" \
+            -exec cp --parents {} artifacts/sandbox-run/collected-logs/ \; || true
+
+      - name: Upload sandbox logs & matrix artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-matrix-logs-${{ github.run_id }}
+          path: artifacts/sandbox-run/
+          retention-days: 14
