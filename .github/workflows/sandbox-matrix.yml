@@ -102,6 +102,8 @@ jobs:
             'stepEnemyAI', 'evaluateEnemyAI', 'updateEnemies', 'enemyAI',
             'runEnemyAI', 'decideEnemyAction', 'tickEnemyAI', 'processEnemies'
           ]);
+          const disgustFnDetected =
+            typeof loaded.sanityDisgust.mod?.resolveDisgustForWitnesses === 'function';
 
           const modPacksResult = loaded.modLoader.ok && typeof loaded.modLoader.mod.loadModPacks === 'function'
             ? loaded.modLoader.mod.loadModPacks('mods', 1)
@@ -146,6 +148,9 @@ jobs:
               let tickErrors = 0;
               let aiErrors = 0;
               let aiInvocations = 0;
+              let brutalExecutions = 0;
+              let disgustChecksTriggered = 0;
+              let contractEventsCount = 0;
 
               for (let t = 1; t <= ticks; t++) {
                 state.meta.turn = t;
@@ -177,6 +182,10 @@ jobs:
                     aiInvocations,
                     aiErrors,
                     tickErrors,
+                    brutalExecutions,
+                    disgustFnDetected,
+                    disgustChecksTriggered,
+                    contractEventsCount,
                     enemyCount: state.activeZone.enemies.length
                   }) + '\n');
                 }
@@ -191,22 +200,49 @@ jobs:
                 aiFnDetected: Boolean(aiFn),
                 aiInvocations,
                 tickErrors,
-                aiErrors
+                aiErrors,
+                brutalExecutions,
+                disgustFnDetected,
+                disgustChecksTriggered,
+                contractEventsCount
               });
             }
           }
 
           eventsStream.end();
-          fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify({
-            generatedAt: new Date().toISOString(),
+          const generatedAt = new Date().toISOString();
+          const summary = {
+            generatedAt,
             modPacks: modPacksResult,
             modules: Object.fromEntries(
               Object.entries(loaded).map(([k, v]) => [k, { ok: v.ok, error: v.error, keys: v.keys }])
             ),
             runs: matrixSummary
+          };
+          fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
+          fs.writeFileSync(path.join(outDir, 'summary_2.json'), JSON.stringify(summary, null, 2));
+          fs.writeFileSync(path.join(outDir, 'items_audit.json'), JSON.stringify({
+            generatedAt,
+            runs: matrixSummary.map(({ runId }) => ({
+              runId,
+              status: 'not_implemented',
+              items: []
+            }))
+          }, null, 2));
+          fs.writeFileSync(path.join(outDir, 'contracts_audit.json'), JSON.stringify({
+            generatedAt,
+            runs: matrixSummary.map(({ runId, contractEventsCount }) => ({
+              runId,
+              contractEventsCount,
+              contracts: [{ name: 'contract_system', status: 'not_implemented' }]
+            }))
           }, null, 2));
           console.log(`Completed ${matrixSummary.length} sandbox runs.`);
           EOF
+
+      - name: Audit sandbox reports
+        if: always()
+        run: node scripts/audit-sandbox.mjs artifacts/sandbox-run
 
       - name: Upload sandbox logs & matrix artifacts
         if: always()
