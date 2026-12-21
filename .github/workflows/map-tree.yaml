@@ -1,0 +1,48 @@
+name: Map Repo Tree
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_depth:
+        description: "Profundidad maxima del arbol (vacio = sin limite)"
+        required: false
+        default: ""
+
+jobs:
+  map-tree:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate repo tree TXT
+        env:
+          MAX_DEPTH: ${{ inputs.max_depth }}
+        run: |
+          {
+            echo "repo: ${GITHUB_REPOSITORY}"
+            echo "ref: ${GITHUB_REF_NAME}"
+            echo "sha: ${GITHUB_SHA}"
+            echo "generated_utc: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            echo "---"
+            if command -v tree >/dev/null 2>&1; then
+              if [ -n "$MAX_DEPTH" ]; then
+                tree -a -L "$MAX_DEPTH" -I '.git|node_modules'
+              else
+                tree -a -I '.git|node_modules'
+              fi
+            else
+              if [ -n "$MAX_DEPTH" ]; then
+                find . -path './.git' -prune -o -path './node_modules' -prune -o -maxdepth "$MAX_DEPTH" -print | sort
+              else
+                find . -path './.git' -prune -o -path './node_modules' -prune -o -print | sort
+              fi
+            fi
+          } > repo_tree.txt
+
+      - name: Upload tree artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: repo-tree-${{ github.run_id }}
+          path: repo_tree.txt
+          if-no-files-found: error
