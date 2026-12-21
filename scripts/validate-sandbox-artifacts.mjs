@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import * as sanityDisgust from "../core/rules/sanity_disgust.js";
+
+const require = createRequire(import.meta.url);
+const { loadModPacks } = require("../core/mods/modLoader.js");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const artifactDir = path.join(root, "artifacts/mechanics-matrix");
 const readJson = (name) => JSON.parse(fs.readFileSync(path.join(artifactDir, name), "utf8"));
@@ -55,15 +60,21 @@ for (const [moduleName, moduleStatus] of Object.entries(summary.modules)) {
   assert.equal(moduleStatus.ok, true, `required module failed: ${moduleName}`);
 }
 assert.equal(summary.modules.modLoader.ok, true, "modLoader module is unavailable");
+assert.equal(typeof loadModPacks, "function", "modLoader does not export loadModPacks");
+assert.equal(summary.modules.modLoader.export, "loadModPacks");
 assert.equal(summary.modules.sanityDisgust.ok, true, "sanity/disgust module is unavailable");
 assert.equal(summary.modules.sanityDisgust.export, "resolveDisgustForWitnesses");
+const actualDisgustFnDetected =
+  typeof sanityDisgust.resolveDisgustForWitnesses === "function";
+assert.equal(actualDisgustFnDetected, true, "sanity_disgust does not export resolveDisgustForWitnesses");
 
 for (const run of summary.runs) {
   assert.equal(run.tickFnDetected, true, `${run.runId}: world tick function not detected`);
   assert.equal(run.aiFnDetected, true, `${run.runId}: enemy AI function not detected`);
-  assert.ok(
-    !(run.disgustFnDetected === false && run.disgustChecksTriggered > 0),
-    `${run.runId}: disgust checks ran without a detected disgust function`,
+  assert.equal(
+    run.disgustFnDetected,
+    actualDisgustFnDetected,
+    `${run.runId}: disgustFnDetected does not reflect sanity_disgust.js`,
   );
   assert.equal(run.modLoaderDetected, true, `${run.runId}: mod loader function not detected`);
   assert.equal(run.tickErrors, 0, `${run.runId}: world tick errors`);
@@ -72,6 +83,41 @@ for (const run of summary.runs) {
   assert.ok(run.inventoryCount > 0, `${run.runId}: inventory is empty`);
   assert.ok(run.economySnapshot && Object.keys(run.economySnapshot).length > 0,
     `${run.runId}: economy snapshot is empty`);
+}
+
+const requiredSeeds = [1337, 4242, 9001];
+const metricSignatures = ["economySignature", "inventorySignature", "eventSignature"];
+const findRun = (branchId, seed) => {
+  const run = summary.runs.find((entry) => entry.branchId === branchId && entry.seed === seed);
+  assert.ok(run, `Missing required ${branchId} run for seed ${seed}`);
+  return run;
+};
+const baselineRuns = requiredSeeds.map((seed) => findRun("main", seed));
+const stressRuns = requiredSeeds.map((seed) => findRun("economy_stress", seed));
+
+for (const metric of metricSignatures) {
+  for (const run of [...baselineRuns, ...stressRuns]) {
+    assert.equal(typeof run[metric], "string", `${run.runId}: missing ${metric}`);
+    assert.notEqual(run[metric].length, 0, `${run.runId}: empty ${metric}`);
+    assert.doesNotThrow(() => JSON.parse(run[metric]), `${run.runId}: invalid ${metric}`);
+  }
+  assert.equal(
+    new Set(baselineRuns.map((run) => run[metric])).size,
+    requiredSeeds.length,
+    `Seeds ${requiredSeeds.join(", ")} do not produce distinct main ${metric} metrics`,
+  );
+}
+
+for (let index = 0; index < requiredSeeds.length; index += 1) {
+  const baseline = baselineRuns[index];
+  const stress = stressRuns[index];
+  for (const metric of metricSignatures) {
+    assert.notEqual(
+      stress[metric],
+      baseline[metric],
+      `${stress.runId}: ${metric} did not change against ${baseline.runId}`,
+    );
+  }
 }
 
 for (const itemRun of items) {
