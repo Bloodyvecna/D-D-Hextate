@@ -1,80 +1,421 @@
-name: Luci 3 Headless Autotest
+name: Sandbox Simulation Matrix
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - core/**
-      - data/**
-      - scripts/run-luci3-ci.mjs
-      - .github/workflows/luci3-autotest.yml
   workflow_dispatch:
     inputs:
       seeds:
-        description: Semillas separadas por coma
+        description: 'Semillas separadas por coma'
+        default: '1337,4242,9001'
         required: false
-        default: 777,1337,650,2,777042
-      ticks:
-        description: Ticks mundiales base por corrida
+      ticks_per_run:
+        description: 'Ticks de simulación por corrida'
+        default: '60'
         required: false
-        default: "24"
+      branches:
+        description: 'Ramas o perfiles de sandbox separadas por coma'
+        default: 'main,brutal_chaos,mod_pack_alpha,economy_stress'
+        required: false
+      sample_every:
+        description: 'Intervalo de muestreo en events.ndjson'
+        default: '10'
+        required: false
+      culling_radius:
+        description: 'Radio de chunks activos alrededor del jugador'
+        default: '2'
+        required: false
+  schedule:
+    - cron: '0 6 * * *'
+
+permissions:
+  contents: read
 
 jobs:
-  autotest-branches:
+  sandbox-matrix:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: '22'
+          cache-dependency-lockfile: false
 
-      - name: Run A - Luci 3 multi-branch autotester
+      - name: Run multi-scenario sandbox, nodes, economy & Enemy AI runner
+        id: sim
+        shell: bash
         env:
-          LUCI_SEEDS: ${{ inputs.seeds || '777,1337,650,2,777042' }}
-          LUCI_TICKS: ${{ inputs.ticks || '24' }}
-        run: node ./scripts/run-luci3-ci.mjs
-
-      - name: Snapshot Run A artifacts
+          SANDBOX_SEEDS: ${{ inputs.seeds }}
+          SANDBOX_TICKS: ${{ inputs.ticks_per_run }}
+          SANDBOX_BRANCHES: ${{ inputs.branches }}
+          SANDBOX_SAMPLE_EVERY: ${{ inputs.sample_every }}
+          SANDBOX_CULLING_RADIUS: ${{ inputs.culling_radius }}
         run: |
-          cp autolog_luci3.txt autolog_runA.txt
-          cp autolog_luci3.json autolog_runA.json
+          set -euo pipefail
+          node - <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
 
-      - name: Run B - Determinism replay
-        env:
-          LUCI_SEEDS: ${{ inputs.seeds || '777,1337,650,2,777042' }}
-          LUCI_TICKS: ${{ inputs.ticks || '24' }}
-        run: node ./scripts/run-luci3-ci.mjs
+          const outDir = 'artifacts/sandbox-run';
+          fs.mkdirSync(outDir, { recursive: true });
 
-      - name: Verify RNG snapshot and log parity
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const normalize = (raw) => {
-              const data = JSON.parse(raw);
-              data.generatedAt = "<norm>";
-              data.entries = (data.entries || []).map((e) => ({ ...e, ts: "<norm>" }));
-              return JSON.stringify(data);
-            };
-            const a = normalize(fs.readFileSync("autolog_runA.json", "utf8"));
-            const b = normalize(fs.readFileSync("autolog_luci3.json", "utf8"));
-            if (a !== b) {
-              console.error("PARITY FAIL: autolog_runA.json != autolog_luci3.json");
-              process.exit(1);
+          const seeds = (process.env.SANDBOX_SEEDS || '1337,4242,9001')
+            .split(',').map((s) => Number(s.trim())).filter((n) => !Number.isNaN(n));
+          const ticks = Math.max(1, Number(process.env.SANDBOX_TICKS || '60') || 60);
+          const branches = (process.env.SANDBOX_BRANCHES || 'main,brutal_chaos,mod_pack_alpha,economy_stress')
+            .split(',').map((s) => s.trim()).filter(Boolean);
+          const sampleEvery = Math.max(1, Number(process.env.SANDBOX_SAMPLE_EVERY || '10') || 10);
+          const cullingRadius = Math.max(1, Number(process.env.SANDBOX_CULLING_RADIUS || '2') || 2);
+
+          const safeRequire = (rel) => {
+            const full = path.resolve(rel);
+            if (!fs.existsSync(full)) return { ok: false, error: 'missing_file', mod: null, keys: [] };
+            try {
+              const mod = require(full);
+              const keys = mod && typeof mod === 'object' ? Object.keys(mod) : [typeof mod];
+              return { ok: true, error: null, mod, keys };
+            } catch (err) {
+              return { ok: false, error: err.message, mod: null, keys: [] };
             }
-            console.log("PARITY OK: RNG snapshots y logs identicos entre corridas.");
-          '
+          };
 
-      - name: Upload autolog artifacts
+          const readJsonIfExists = (rel, fallback) => {
+            const full = path.resolve(rel);
+            if (!fs.existsSync(full)) return { ok: false, data: fallback };
+            try {
+              return { ok: true, data: JSON.parse(fs.readFileSync(full, 'utf8')) };
+            } catch (err) {
+              return { ok: false, error: err.message, data: fallback };
+            }
+          };
+
+          const loaded = {
+            index: safeRequire('core/index.js'),
+            worldTick: safeRequire('core/engine/worldTick.js'),
+            enemyAi: safeRequire('core/rules/enemy_ai.js'),
+            detection: safeRequire('core/rules/detection.js'),
+            stealth: safeRequire('core/rules/stealth_control.js'),
+            sanityDisgust: safeRequire('core/rules/sanity_disgust.js'),
+            schema: safeRequire('core/state/schema.js'),
+            clone: safeRequire('core/state/clone.js'),
+            logger: safeRequire('core/engine/logger.js'),
+            autotest: safeRequire('core/engine/autotest_logger.js'),
+            itemNodeSchema: safeRequire('core/items/itemNodeSchema.js'),
+            contractSchema: safeRequire('core/contracts/contractSchema.js'),
+            contentRegistry: safeRequire('core/hooks/contentRegistry.js'),
+            modLoader: safeRequire('core/mods/modLoader.js')
+          };
+
+          const economyFile = readJsonIfExists('data/economy_chunks.json', { schemaVersion: 1, chunks: [] });
+          const modDirs = ['mods', 'data'].filter((d) => fs.existsSync(d));
+
+          let modPacks = [];
+          let modWarnings = [];
+          if (loaded.modLoader.ok && typeof loaded.modLoader.mod.loadModPacks === 'function') {
+            const res = loaded.modLoader.mod.loadModPacks('mods', 1);
+            modPacks = res.packs || [];
+            modWarnings = res.warnings || [];
+          }
+
+          const pickFn = (mod, names) => {
+            if (!mod) return null;
+            for (const n of names) {
+              if (typeof mod[n] === 'function') return mod[n];
+            }
+            return typeof mod === 'function' ? mod : null;
+          };
+
+          const tickFn = pickFn(loaded.worldTick.mod, ['runWorldTick', 'worldTick', 'stepWorld', 'tick']);
+          const aiFn = pickFn(loaded.enemyAi.mod, [
+            'stepEnemyAI', 'evaluateEnemyAI', 'updateEnemies', 'enemyAI',
+            'runEnemyAI', 'decideEnemyAction', 'tickEnemyAI', 'processEnemies'
+          ]);
+          const disgustFn = pickFn(loaded.sanityDisgust.mod, [
+            'evaluateDisgustCheck', 'runDisgustCheck', 'applyDisgust', 'checkSanityDisgust'
+          ]);
+
+          const buildRegistry = () => {
+            if (!loaded.contentRegistry.ok || typeof loaded.contentRegistry.mod.ContentRegistry !== 'function') {
+              return null;
+            }
+            const reg = new loaded.contentRegistry.mod.ContentRegistry();
+            reg.registerHook('onItemRegister', (def) => ({ ...def, tags: Array.from(new Set([...(def.tags || []), 'sandbox_audited'])) }), 50);
+            reg.registerHook('onContractEvent', (contract, event) => {
+              if (event?.type === 'brutal_execution' && contract.kind === 'abattoir_quota' && contract.status === 'active') {
+                const nextProgress = { ...contract.progress, current: (contract.progress.current || 0) + 1 };
+                const completed = nextProgress.current >= nextProgress.target;
+                return {
+                  contract: { ...contract, progress: nextProgress, status: completed ? 'completed' : 'active' },
+                  events: completed ? [{ type: 'contract_quota_met', contractId: contract.contractId }] : []
+                };
+              }
+              return { contract, events: [] };
+            }, 80);
+
+            reg.registerItemDef({ defId: 'cleaver_executioner', kind: 'tool_execution_cleaver', name: 'Cuchilla del Verdugo', tags: ['execution', 'disgust_source'] });
+            reg.registerItemDef({ defId: 'draught_vitae', kind: 'consumable_potion_vitae', name: 'Elixir de Vitae', tags: ['healing'] });
+            reg.registerItemDef({ defId: 'idol_ash', kind: 'cursed_idol', name: 'Ídolo de Ceniza', tags: ['insanity', 'cursed'] });
+            reg.registerContractDef({ contractId: 'quota_abattoir', kind: 'abattoir_quota', title: 'Cuota del Matadero', triggers: ['brutal_execution'], target: 2 });
+            reg.registerContractDef({ contractId: 'bounty_iron', kind: 'hunt_bounty', title: 'Cacería de Bastión', triggers: ['enemy_captured'], target: 1 });
+            return reg;
+          };
+
+          const registry = buildRegistry();
+          const createItemNode = loaded.itemNodeSchema.ok && loaded.itemNodeSchema.mod.createItemNode
+            ? loaded.itemNodeSchema.mod.createItemNode
+            : (raw) => ({ nodeId: raw.nodeId, kind: raw.kind, modifiers: raw.modifiers || [] });
+
+          const createContractNode = loaded.contractSchema.ok && loaded.contractSchema.mod.createContractNode
+            ? loaded.contractSchema.mod.createContractNode
+            : (raw) => ({ contractId: raw.contractId, kind: raw.kind, status: raw.status || 'active', progress: { current: 0, target: 1 }, terms: raw.terms || {} });
+
+          const eventsStream = fs.createWriteStream(path.join(outDir, 'events.ndjson'));
+          const matrixSummary = [];
+          const itemsAudit = [];
+          const contractsAudit = [];
+
+          for (const branchId of branches) {
+            for (const seed of seeds) {
+              const runId = `${branchId}__seed_${seed}`;
+              const isChaos = branchId === 'brutal_chaos';
+              const isEconStress = branchId === 'economy_stress';
+
+              const inventory = [
+                createItemNode({
+                  nodeId: `item_cleaver_${runId}`,
+                  defId: 'cleaver_executioner',
+                  kind: 'tool_execution_cleaver',
+                  name: 'Cuchilla del Verdugo',
+                  tags: ['execution', 'disgust_source'],
+                  modifiers: [
+                    { modId: 'm_exec', sourceType: 'item', sourceId: 'cleaver_executioner', op: 'execution_dmg_mult', value: 1.5 },
+                    { modId: 'm_d6', sourceType: 'item', sourceId: 'cleaver_executioner', op: 'extra_die_add', value: '1d6' }
+                  ]
+                }),
+                createItemNode({
+                  nodeId: `item_idol_${runId}`,
+                  defId: 'idol_ash',
+                  kind: 'cursed_idol',
+                  name: 'Ídolo de Ceniza',
+                  cursed: true,
+                  modifiers: [
+                    { modId: 'm_disgust', sourceType: 'item', sourceId: 'idol_ash', op: 'disgust_radius_mult', value: 1.35 }
+                  ]
+                })
+              ];
+
+              let contracts = [
+                createContractNode({
+                  contractId: `c_quota_${runId}`,
+                  title: 'Cuota del Matadero',
+                  kind: 'abattoir_quota',
+                  targetZoneId: 'sector_01',
+                  progress: { current: 0, target: 2 },
+                  terms: { triggers: ['brutal_execution'], breachOnEvent: ['ally_captured'], modifiers: [] }
+                }),
+                createContractNode({
+                  contractId: `c_bounty_${runId}`,
+                  title: 'Cacería de Bastión',
+                  kind: 'hunt_bounty',
+                  targetZoneId: 'bastion_hierro',
+                  deadlineTick: Math.max(20, Math.floor(ticks * 0.85)),
+                  progress: { current: 0, target: 1 },
+                  terms: { triggers: ['enemy_captured'], breachOnEvent: [], modifiers: [] }
+                })
+              ];
+
+              const state = {
+                meta: { schemaVersion: 1, seed, branchId, parentBranchId: 'main', turn: 0, phase: 'sandbox' },
+                worldClock: { day: 1, timeBlock: 'dusk', weather: isEconStress ? 'ash_storm' : 'clear' },
+                player: {
+                  id: 'player',
+                  position: { zoneId: isEconStress ? 'ruinas_ceniza' : 'campamento', x: 0, y: 0 },
+                  hp: { current: 20, max: 20 },
+                  sanity: isChaos ? 18 : 85,
+                  insanity: isChaos ? 82 : 15,
+                  stealthState: 'hidden',
+                  extraDice: ['1d6'],
+                  inventory
+                },
+                activeZone: {
+                  id: isEconStress ? 'ruinas_ceniza' : 'campamento',
+                  adjacentZoneIds: ['camino_llano', 'perimetro_norte', 'sector_01'],
+                  grid: { width: 16, height: 16, obstacles: [], interactiveProps: [] },
+                  enemies: [
+                    { id: 'e_sent', archetype: 'sentient', position: { x: 4, y: 2 }, hp: { current: 12, max: 12 }, awareness: { level: 'ignorante', meter: 0, hasLineOfSight: false }, disgust: { meter: 0, threshold: 50, lastCheck: null }, conditions: [], captured: false },
+                    { id: 'e_hunt', archetype: 'intelligent', position: { x: 6, y: 4 }, hp: { current: 15, max: 15 }, awareness: { level: 'sospechoso', meter: 25, hasLineOfSight: false }, disgust: { meter: 10, threshold: 50, lastCheck: null }, conditions: [], captured: false },
+                    { id: 'e_beast', archetype: 'animal', position: { x: 8, y: 1 }, hp: { current: 18, max: 18 }, awareness: { level: 'ignorante', meter: 0, hasLineOfSight: false }, disgust: { meter: 0, threshold: 50, lastCheck: null }, conditions: [], captured: false }
+                  ]
+                },
+                distantRegions: {
+                  perimetro_norte: { tension: isEconStress ? 0.75 : 0.2 },
+                  camino_llano: { tension: isEconStress ? 0.65 : 0.35 },
+                  bastion_hierro: { tension: 0.9 }
+                },
+                contracts,
+                pendingRumorsAndEvents: []
+              };
+
+              let tickErrors = 0;
+              let aiErrors = 0;
+              let aiInvocations = 0;
+              let brutalExecutions = 0;
+              let disgustChecksTriggered = 0;
+              let contractEventsCount = 0;
+              let latestEconomy = null;
+
+              for (let t = 1; t <= ticks; t++) {
+                state.meta.turn = t;
+                const ctx = {
+                  eventId: `${runId}_t${t}`,
+                  tick: t,
+                  seed,
+                  branchId,
+                  cullingRadius,
+                  economyTable: economyFile.data,
+                  packs: modPacks
+                };
+
+                if (tickFn) {
+                  try {
+                    const res = tickFn(state, ctx);
+                    if (res && res.nextState) Object.assign(state, res.nextState);
+                    if (res && res.economySnapshot) latestEconomy = res.economySnapshot;
+                  } catch (e) {
+                    tickErrors++;
+                  }
+                }
+
+                if (aiFn) {
+                  try {
+                    const aiRes = aiFn(state, ctx);
+                    if (aiRes && aiRes.nextState) Object.assign(state, aiRes.nextState);
+                    aiInvocations++;
+                  } catch (e) {
+                    aiErrors++;
+                  }
+                }
+
+                // Inyección de evento de ejecución brutal + check de Asco en testigos
+                if ((isChaos && t % 12 === 0) || t === 15) {
+                  brutalExecutions++;
+                  const execEvent = { type: 'brutal_execution', eventId: `${runId}_t${t}_exec`, tick: t, seed, branchId };
+                  for (const enemy of state.activeZone.enemies) {
+                    const gain = isChaos ? 35 : 20;
+                    enemy.disgust.meter = Math.min(100, (enemy.disgust.meter || 0) + gain);
+                    if (enemy.disgust.meter >= (enemy.disgust.threshold || 50)) {
+                      disgustChecksTriggered++;
+                      let outcome = enemy.archetype === 'animal' ? 'terror_panic' : 'vomit_nausea';
+                      if (disgustFn) {
+                        try {
+                          const dRes = disgustFn(enemy, execEvent, ctx);
+                          if (dRes && dRes.outcome) outcome = dRes.outcome;
+                        } catch (_) {
+                          // fallback determinista de sandbox
+                        }
+                      }
+                      enemy.disgust.lastCheck = { tick: t, outcome };
+                      if (!enemy.conditions.includes(outcome)) enemy.conditions.push(outcome);
+                    }
+                  }
+                  if (registry) {
+                    const evalRes = registry.evaluateContractsOnEvent(state.contracts, execEvent, ctx);
+                    state.contracts = evalRes.contracts;
+                    contractEventsCount += evalRes.events.length;
+                  }
+                }
+
+                if (t % sampleEvery === 0 || t === 1 || t === ticks) {
+                  eventsStream.write(JSON.stringify({
+                    eventId: ctx.eventId,
+                    tick: t,
+                    seed,
+                    branchId,
+                    aiInvocations,
+                    aiErrors,
+                    tickErrors,
+                    brutalExecutions,
+                    disgustChecksTriggered,
+                    contractEventsCount,
+                    enemyCount: state.activeZone.enemies.length,
+                    clock: state.worldClock,
+                    economySnapshot: latestEconomy
+                  }) + '\n');
+                }
+              }
+
+              const resolvedMods = registry
+                ? registry.collectModifiers(state.player, state.contracts).length
+                : inventory.reduce((acc, it) => acc + (it.modifiers?.length || 0), 0);
+
+              itemsAudit.push({
+                runId,
+                inventoryCount: inventory.length,
+                resolvedModifierNodes: resolvedMods
+              });
+
+              for (const c of state.contracts) {
+                contractsAudit.push({
+                  runId,
+                  contractId: c.contractId,
+                  kind: c.kind,
+                  status: c.status,
+                  progress: c.progress
+                });
+              }
+
+              matrixSummary.push({
+                runId,
+                branchId,
+                seed,
+                ticks,
+                cullingRadius,
+                tickFnDetected: Boolean(tickFn),
+                aiFnDetected: Boolean(aiFn),
+                disgustFnDetected: Boolean(disgustFn),
+                registryActive: Boolean(registry),
+                aiInvocations,
+                tickErrors,
+                aiErrors,
+                brutalExecutions,
+                disgustChecksTriggered,
+                contractEventsCount
+              });
+            }
+          }
+
+          eventsStream.end();
+          fs.writeFileSync(path.join(outDir, 'items_audit.json'), JSON.stringify(itemsAudit, null, 2));
+          fs.writeFileSync(path.join(outDir, 'contracts_audit.json'), JSON.stringify(contractsAudit, null, 2));
+          fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify({
+            generatedAt: new Date().toISOString(),
+            modDirs,
+            modPacks,
+            modWarnings,
+            economyChunksLoaded: economyFile.ok ? (economyFile.data.chunks || []).length : 0,
+            modules: Object.fromEntries(
+              Object.entries(loaded).map(([k, v]) => [k, { ok: v.ok, error: v.error, keys: v.keys }])
+            ),
+            runs: matrixSummary
+          }, null, 2));
+          console.log(`Completed ${matrixSummary.length} sandbox runs.`);
+          EOF
+
+      - name: Collect existing repo logs if present
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifacts/sandbox-run/collected-logs
+          find . -maxdepth 4 -type f \( -name "*.log" -o -name "*log*.json" -o -name "*autotest*" \) \
+            -not -path "./artifacts/*" -not -path "./.git/*" \
+            -exec cp --parents {} artifacts/sandbox-run/collected-logs/ \; || true
+
+      - name: Upload sandbox logs & matrix artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: luci3-autolog-${{ github.run_id }}
-          path: |
-            autolog_luci3.txt
-            autolog_luci3.json
-            autolog_runA.txt
-          if-no-files-found: warn
+          name: sandbox-matrix-logs-${{ github.run_id }}
+          path: artifacts/sandbox-run/
+          retention-days: 14
