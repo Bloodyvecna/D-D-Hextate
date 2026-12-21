@@ -1,0 +1,160 @@
+{
+  "schemaVersion": 1,
+  "currency": "silver_crowns",
+  "pricingModel": {
+    "clampMinMult": 0.35,
+    "clampMaxMult": 4.5,
+    "weights": {
+      "scarcity": 0.55,
+      "need": 0.45,
+      "distancePerChunk": 0.08,
+      "warTension": 0.35,
+      "blightOrDisgust": 0.30,
+      "tradeRouteHealth": -0.25,
+      "seasonMod": 0.20,
+      "modBias": 1.0
+    }
+  },
+  "chunks": [
+    {
+      "chunkId": "campamento",
+      "tier": "active_hub",
+      "distanceFromOrigin": 0,
+      "adjacentChunks": ["camino_llano", "perimetro_norte"],
+      "worldFactors": {
+        "warTension": 0.15,
+        "blightOrDisgust": 0.05,
+        "tradeRouteHealth": 0.85,
+        "seasonMod": 0.0,
+        "modBias": 0.0
+      },
+      "commodities": {
+        "rations_salted": { "basePrice": 4, "availability": 0.85, "need": 0.45, "restockRate": 0.06, "consumptionRate": 0.05 },
+        "iron_ingot": { "basePrice": 18, "availability": 0.60, "need": 0.55, "restockRate": 0.03, "consumptionRate": 0.04 },
+        "vitae_draught": { "basePrice": 25, "availability": 0.45, "need": 0.60, "restockRate": 0.02, "consumptionRate": 0.04 },
+        "execution_cleaver_parts": { "basePrice": 30, "availability": 0.25, "need": 0.30, "restockRate": 0.01, "consumptionRate": 0.02 },
+        "bile_vial": { "basePrice": 22, "availability": 0.20, "need": 0.25, "restockRate": 0.01, "consumptionRate": 0.03 }
+      }
+    },
+    {
+      "chunkId": "camino_llano",
+      "tier": "road_corridor",
+      "distanceFromOrigin": 1,
+      "adjacentChunks": ["campamento", "sector_01", "vado_sur"],
+      "worldFactors": {
+        "warTension": 0.35,
+        "blightOrDisgust": 0.20,
+        "tradeRouteHealth": 0.65,
+        "seasonMod": 0.05,
+        "modBias": 0.0
+      },
+      "commodities": {
+        "rations_salted": { "basePrice": 4, "availability": 0.65, "need": 0.60, "restockRate": 0.04, "consumptionRate": 0.06 },
+        "iron_ingot": { "basePrice": 18, "availability": 0.40, "need": 0.65, "restockRate": 0.02, "consumptionRate": 0.05 },
+        "vitae_draught": { "basePrice": 25, "availability": 0.30, "need": 0.70, "restockRate": 0.015, "consumptionRate": 0.05 },
+        "execution_cleaver_parts": { "basePrice": 30, "availability": 0.35, "need": 0.45, "restockRate": 0.01, "consumptionRate": 0.03 },
+        "bile_vial": { "basePrice": 22, "availability": 0.35, "need": 0.40, "restockRate": 0.015, "consumptionRate": 0.04 }
+      }
+    },
+    {
+      "chunkId": "perimetro_norte",
+      "tier": "frontier_wilds",
+      "distanceFromOrigin": 1,
+      "adjacentChunks": ["campamento", "sector_01", "ruinas_ceniza"],
+      "worldFactors": {
+        "warTension": 0.55,
+        "blightOrDisgust": 0.45,
+        "tradeRouteHealth": 0.35,
+        "seasonMod": 0.10,
+        "modBias": 0.0
+      },
+      "commodities": {
+        "rations_salted": { "basePrice": 4, "availability": 0.35, "need": 0.80, "restockRate": 0.02, "consumptionRate": 0.07 },
+        "iron_ingot": { "basePrice": 18, "availability": 0.55, "need": 0.75, "restockRate": 0.03, "consumptionRate": 0.05 },
+        "vitae_draught": { "basePrice": 25, "availability": 0.20, "need": 0.85, "restockRate": 0.01, "consumptionRate": 0.06 },
+        "execution_cleaver_parts": { "basePrice": 30, "availability": 0.50, "need": 0.60, "restockRate": 0.02, "consumptionRate": 0.04 },
+        "bile_vial": { "basePrice": 22, "availability": 0.65, "need": 0.55, "restockRate": 0.03, "consumptionRate": 0.04 }
+      }
+    },
+    {
+      "chunkId": "sector_01",
+      "tier": "contested_district",
+      "distanceFromOrigin": 2,
+      "adjacentChunks": ["camino_llano", "perimetro_norte", "bastion_hierro"],
+      "worldFactors": {
+        "warTension": 0.80,
+        "blightOrDisgust": 0.65,
+        "tradeRouteHealth": 0.20,
+        "seasonMod": 0.0,
+        "modBias": 0.0
+      },
+      "commodities": {
+        "rations_salted": { "basePrice": 4, "availability": 0.20, "need": 0.90, "restockRate": 0.01, "consumptionRate": 0.08 },
+        "iron_ingot": { "basePrice": 18, "availability": 0.30, "need": 0.90, "restockRate": 0.015, "consumptionRate": 0.07 },
+        "vitae_draught": { "basePrice": 25, "availability": 0.15, "need": 0.95, "restockRate": 0.01, "consumptionRate": 0.08 },
+        "execution_cleaver_parts": { "basePrice": 30, "availability": 0.70, "need": 0.75, "restockRate": 0.025, "consumptionRate": 0.05 },
+        "bile_vial": { "basePrice": 22, "availability": 0.80, "need": 0.70, "restockRate": 0.035, "consumptionRate": 0.05 }
+      }
+    },
+    {
+      "chunkId": "vado_sur",
+      "tier": "river_crossing",
+      "distanceFromOrigin": 2,
+      "adjacentChunks": ["camino_llano", "ruinas_ceniza"],
+      "worldFactors": {
+        "warTension": 0.45,
+        "blightOrDisgust": 0.35,
+        "tradeRouteHealth": 0.50,
+        "seasonMod": 0.15,
+        "modBias": 0.0
+      },
+      "commodities": {
+        "rations_salted": { "basePrice": 4, "availability": 0.55, "need": 0.55, "restockRate": 0.03, "consumptionRate": 0.04 },
+        "iron_ingot": { "basePrice": 18, "availability": 0.35, "need": 0.60, "restockRate": 0.02, "consumptionRate": 0.04 },
+        "vitae_draught": { "basePrice": 25, "availability": 0.35, "need": 0.50, "restockRate": 0.02, "consumptionRate": 0.03 },
+        "execution_cleaver_parts": { "basePrice": 30, "availability": 0.25, "need": 0.40, "restockRate": 0.01, "consumptionRate": 0.02 },
+        "bile_vial": { "basePrice": 22, "availability": 0.50, "need": 0.45, "restockRate": 0.02, "consumptionRate": 0.03 }
+      }
+    },
+    {
+      "chunkId": "ruinas_ceniza",
+      "tier": "cursed_ruins",
+      "distanceFromOrigin": 3,
+      "adjacentChunks": ["perimetro_norte", "vado_sur", "bastion_hierro"],
+      "worldFactors": {
+        "warTension": 0.65,
+        "blightOrDisgust": 0.90,
+        "tradeRouteHealth": 0.10,
+        "seasonMod": 0.05,
+        "modBias": 0.0
+      },
+      "commodities": {
+        "rations_salted": { "basePrice": 4, "availability": 0.10, "need": 0.95, "restockRate": 0.005, "consumptionRate": 0.06 },
+        "iron_ingot": { "basePrice": 18, "availability": 0.25, "need": 0.70, "restockRate": 0.01, "consumptionRate": 0.04 },
+        "vitae_draught": { "basePrice": 25, "availability": 0.10, "need": 0.90, "restockRate": 0.005, "consumptionRate": 0.06 },
+        "execution_cleaver_parts": { "basePrice": 30, "availability": 0.85, "need": 0.80, "restockRate": 0.03, "consumptionRate": 0.04 },
+        "bile_vial": { "basePrice": 22, "availability": 0.95, "need": 0.85, "restockRate": 0.05, "consumptionRate": 0.05 }
+      }
+    },
+    {
+      "chunkId": "bastion_hierro",
+      "tier": "fortress_market",
+      "distanceFromOrigin": 4,
+      "adjacentChunks": ["sector_01", "ruinas_ceniza"],
+      "worldFactors": {
+        "warTension": 0.95,
+        "blightOrDisgust": 0.50,
+        "tradeRouteHealth": 0.45,
+        "seasonMod": -0.05,
+        "modBias": 0.0
+      },
+      "commodities": {
+        "rations_salted": { "basePrice": 4, "availability": 0.50, "need": 0.85, "restockRate": 0.025, "consumptionRate": 0.07 },
+        "iron_ingot": { "basePrice": 18, "availability": 0.75, "need": 0.95, "restockRate": 0.04, "consumptionRate": 0.08 },
+        "vitae_draught": { "basePrice": 25, "availability": 0.30, "need": 0.80, "restockRate": 0.015, "consumptionRate": 0.06 },
+        "execution_cleaver_parts": { "basePrice": 30, "availability": 0.65, "need": 0.90, "restockRate": 0.02, "consumptionRate": 0.07 },
+        "bile_vial": { "basePrice": 22, "availability": 0.40, "need": 0.60, "restockRate": 0.015, "consumptionRate": 0.04 }
+      }
+    }
+  ]
+}
