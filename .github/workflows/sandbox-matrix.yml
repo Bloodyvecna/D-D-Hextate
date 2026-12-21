@@ -8,16 +8,20 @@ on:
         default: '1337,4242,9001'
         required: false
       ticks_per_run:
-        description: 'Ticks de simulación por escenario'
-        default: '120'
+        description: 'Ticks de simulación por corrida'
+        default: '60'
         required: false
       branches:
-        description: 'Ramas o variantes de sandbox separadas por coma'
-        default: 'main,brutal_chaos,mod_pack_alpha'
+        description: 'Ramas o perfiles de sandbox separadas por coma'
+        default: 'main,brutal_chaos,mod_pack_alpha,economy_stress'
         required: false
       sample_every:
         description: 'Intervalo de muestreo en events.ndjson'
-        default: '15'
+        default: '10'
+        required: false
+      culling_radius:
+        description: 'Radio de chunks activos alrededor del jugador'
+        default: '2'
         required: false
   schedule:
     - cron: '0 6 * * *'
@@ -28,7 +32,7 @@ permissions:
 jobs:
   sandbox-matrix:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,7 +43,7 @@ jobs:
           node-version: '22'
           cache-dependency-lockfile: false
 
-      - name: Run multi-scenario sandbox & Enemy AI runner
+      - name: Run multi-scenario sandbox, nodes, economy & Enemy AI runner
         id: sim
         shell: bash
         env:
@@ -47,6 +51,7 @@ jobs:
           SANDBOX_TICKS: ${{ inputs.ticks_per_run }}
           SANDBOX_BRANCHES: ${{ inputs.branches }}
           SANDBOX_SAMPLE_EVERY: ${{ inputs.sample_every }}
+          SANDBOX_CULLING_RADIUS: ${{ inputs.culling_radius }}
         run: |
           set -euo pipefail
           node - <<'EOF'
@@ -58,10 +63,11 @@ jobs:
 
           const seeds = (process.env.SANDBOX_SEEDS || '1337,4242,9001')
             .split(',').map((s) => Number(s.trim())).filter((n) => !Number.isNaN(n));
-          const ticks = Math.max(1, Number(process.env.SANDBOX_TICKS || '120') || 120);
-          const branches = (process.env.SANDBOX_BRANCHES || 'main,brutal_chaos,mod_pack_alpha')
+          const ticks = Math.max(1, Number(process.env.SANDBOX_TICKS || '60') || 60);
+          const branches = (process.env.SANDBOX_BRANCHES || 'main,brutal_chaos,mod_pack_alpha,economy_stress')
             .split(',').map((s) => s.trim()).filter(Boolean);
-          const sampleEvery = Math.max(1, Number(process.env.SANDBOX_SAMPLE_EVERY || '15') || 15);
+          const sampleEvery = Math.max(1, Number(process.env.SANDBOX_SAMPLE_EVERY || '10') || 10);
+          const cullingRadius = Math.max(1, Number(process.env.SANDBOX_CULLING_RADIUS || '2') || 2);
 
           const safeRequire = (rel) => {
             const full = path.resolve(rel);
@@ -72,6 +78,16 @@ jobs:
               return { ok: true, error: null, mod, keys };
             } catch (err) {
               return { ok: false, error: err.message, mod: null, keys: [] };
+            }
+          };
+
+          const readJsonIfExists = (rel, fallback) => {
+            const full = path.resolve(rel);
+            if (!fs.existsSync(full)) return { ok: false, data: fallback };
+            try {
+              return { ok: true, data: JSON.parse(fs.readFileSync(full, 'utf8')) };
+            } catch (err) {
+              return { ok: false, error: err.message, data: fallback };
             }
           };
 
@@ -86,8 +102,22 @@ jobs:
             clone: safeRequire('core/state/clone.js'),
             logger: safeRequire('core/engine/logger.js'),
             autotest: safeRequire('core/engine/autotest_logger.js'),
+            itemNodeSchema: safeRequire('core/items/itemNodeSchema.js'),
+            contractSchema: safeRequire('core/contracts/contractSchema.js'),
+            contentRegistry: safeRequire('core/hooks/contentRegistry.js'),
             modLoader: safeRequire('core/mods/modLoader.js')
           };
+
+          const economyFile = readJsonIfExists('data/economy_chunks.json', { schemaVersion: 1, chunks: [] });
+          const modDirs = ['mods', 'data'].filter((d) => fs.existsSync(d));
+
+          let modPacks = [];
+          let modWarnings = [];
+          if (loaded.modLoader.ok && typeof loaded.modLoader.mod.loadModPacks === 'function') {
+            const res = loaded.modLoader.mod.loadModPacks('mods', 1);
+            modPacks = res.packs || [];
+            modWarnings = res.warnings || [];
+          }
 
           const pickFn = (mod, names) => {
             if (!mod) return null;
@@ -102,33 +132,116 @@ jobs:
             'stepEnemyAI', 'evaluateEnemyAI', 'updateEnemies', 'enemyAI',
             'runEnemyAI', 'decideEnemyAction', 'tickEnemyAI', 'processEnemies'
           ]);
+          const disgustFn = pickFn(loaded.sanityDisgust.mod, [
+            'evaluateDisgustCheck', 'runDisgustCheck', 'applyDisgust', 'checkSanityDisgust'
+          ]);
 
-          const modPacksResult = loaded.modLoader.ok && typeof loaded.modLoader.mod.loadModPacks === 'function'
-            ? loaded.modLoader.mod.loadModPacks('mods', 1)
-            : { packs: [], warnings: ['modLoader_unavailable'] };
+          const buildRegistry = () => {
+            if (!loaded.contentRegistry.ok || typeof loaded.contentRegistry.mod.ContentRegistry !== 'function') {
+              return null;
+            }
+            const reg = new loaded.contentRegistry.mod.ContentRegistry();
+            reg.registerHook('onItemRegister', (def) => ({ ...def, tags: Array.from(new Set([...(def.tags || []), 'sandbox_audited'])) }), 50);
+            reg.registerHook('onContractEvent', (contract, event) => {
+              if (event?.type === 'brutal_execution' && contract.kind === 'abattoir_quota' && contract.status === 'active') {
+                const nextProgress = { ...contract.progress, current: (contract.progress.current || 0) + 1 };
+                const completed = nextProgress.current >= nextProgress.target;
+                return {
+                  contract: { ...contract, progress: nextProgress, status: completed ? 'completed' : 'active' },
+                  events: completed ? [{ type: 'contract_quota_met', contractId: contract.contractId }] : []
+                };
+              }
+              return { contract, events: [] };
+            }, 80);
+
+            reg.registerItemDef({ defId: 'cleaver_executioner', kind: 'tool_execution_cleaver', name: 'Cuchilla del Verdugo', tags: ['execution', 'disgust_source'] });
+            reg.registerItemDef({ defId: 'draught_vitae', kind: 'consumable_potion_vitae', name: 'Elixir de Vitae', tags: ['healing'] });
+            reg.registerItemDef({ defId: 'idol_ash', kind: 'cursed_idol', name: 'Ídolo de Ceniza', tags: ['insanity', 'cursed'] });
+            reg.registerContractDef({ contractId: 'quota_abattoir', kind: 'abattoir_quota', title: 'Cuota del Matadero', triggers: ['brutal_execution'], target: 2 });
+            reg.registerContractDef({ contractId: 'bounty_iron', kind: 'hunt_bounty', title: 'Cacería de Bastión', triggers: ['enemy_captured'], target: 1 });
+            return reg;
+          };
+
+          const registry = buildRegistry();
+          const createItemNode = loaded.itemNodeSchema.ok && loaded.itemNodeSchema.mod.createItemNode
+            ? loaded.itemNodeSchema.mod.createItemNode
+            : (raw) => ({ nodeId: raw.nodeId, kind: raw.kind, modifiers: raw.modifiers || [] });
+
+          const createContractNode = loaded.contractSchema.ok && loaded.contractSchema.mod.createContractNode
+            ? loaded.contractSchema.mod.createContractNode
+            : (raw) => ({ contractId: raw.contractId, kind: raw.kind, status: raw.status || 'active', progress: { current: 0, target: 1 }, terms: raw.terms || {} });
 
           const eventsStream = fs.createWriteStream(path.join(outDir, 'events.ndjson'));
           const matrixSummary = [];
+          const itemsAudit = [];
+          const contractsAudit = [];
 
           for (const branchId of branches) {
             for (const seed of seeds) {
               const runId = `${branchId}__seed_${seed}`;
               const isChaos = branchId === 'brutal_chaos';
+              const isEconStress = branchId === 'economy_stress';
+
+              const inventory = [
+                createItemNode({
+                  nodeId: `item_cleaver_${runId}`,
+                  defId: 'cleaver_executioner',
+                  kind: 'tool_execution_cleaver',
+                  name: 'Cuchilla del Verdugo',
+                  tags: ['execution', 'disgust_source'],
+                  modifiers: [
+                    { modId: 'm_exec', sourceType: 'item', sourceId: 'cleaver_executioner', op: 'execution_dmg_mult', value: 1.5 },
+                    { modId: 'm_d6', sourceType: 'item', sourceId: 'cleaver_executioner', op: 'extra_die_add', value: '1d6' }
+                  ]
+                }),
+                createItemNode({
+                  nodeId: `item_idol_${runId}`,
+                  defId: 'idol_ash',
+                  kind: 'cursed_idol',
+                  name: 'Ídolo de Ceniza',
+                  cursed: true,
+                  modifiers: [
+                    { modId: 'm_disgust', sourceType: 'item', sourceId: 'idol_ash', op: 'disgust_radius_mult', value: 1.35 }
+                  ]
+                })
+              ];
+
+              let contracts = [
+                createContractNode({
+                  contractId: `c_quota_${runId}`,
+                  title: 'Cuota del Matadero',
+                  kind: 'abattoir_quota',
+                  targetZoneId: 'sector_01',
+                  progress: { current: 0, target: 2 },
+                  terms: { triggers: ['brutal_execution'], breachOnEvent: ['ally_captured'], modifiers: [] }
+                }),
+                createContractNode({
+                  contractId: `c_bounty_${runId}`,
+                  title: 'Cacería de Bastión',
+                  kind: 'hunt_bounty',
+                  targetZoneId: 'bastion_hierro',
+                  deadlineTick: Math.max(20, Math.floor(ticks * 0.85)),
+                  progress: { current: 0, target: 1 },
+                  terms: { triggers: ['enemy_captured'], breachOnEvent: [], modifiers: [] }
+                })
+              ];
+
               const state = {
                 meta: { schemaVersion: 1, seed, branchId, parentBranchId: 'main', turn: 0, phase: 'sandbox' },
-                worldClock: { day: 1, timeBlock: 'dusk', weather: 'clear' },
+                worldClock: { day: 1, timeBlock: 'dusk', weather: isEconStress ? 'ash_storm' : 'clear' },
                 player: {
                   id: 'player',
-                  position: { zoneId: 'sector_01', x: 0, y: 0 },
+                  position: { zoneId: isEconStress ? 'ruinas_ceniza' : 'campamento', x: 0, y: 0 },
                   hp: { current: 20, max: 20 },
-                  sanity: isChaos ? 20 : 85,
-                  insanity: isChaos ? 80 : 15,
+                  sanity: isChaos ? 18 : 85,
+                  insanity: isChaos ? 82 : 15,
                   stealthState: 'hidden',
-                  extraDice: ['1d6']
+                  extraDice: ['1d6'],
+                  inventory
                 },
                 activeZone: {
-                  id: 'sector_01',
-                  adjacentZoneIds: ['sector_02'],
+                  id: isEconStress ? 'ruinas_ceniza' : 'campamento',
+                  adjacentZoneIds: ['camino_llano', 'perimetro_norte', 'sector_01'],
                   grid: { width: 16, height: 16, obstacles: [], interactiveProps: [] },
                   enemies: [
                     { id: 'e_sent', archetype: 'sentient', position: { x: 4, y: 2 }, hp: { current: 12, max: 12 }, awareness: { level: 'ignorante', meter: 0, hasLineOfSight: false }, disgust: { meter: 0, threshold: 50, lastCheck: null }, conditions: [], captured: false },
@@ -137,28 +250,44 @@ jobs:
                   ]
                 },
                 distantRegions: {
-                  perimetro_norte: { tension: 0.2 },
-                  camino_llano: { tension: 0.35 }
+                  perimetro_norte: { tension: isEconStress ? 0.75 : 0.2 },
+                  camino_llano: { tension: isEconStress ? 0.65 : 0.35 },
+                  bastion_hierro: { tension: 0.9 }
                 },
+                contracts,
                 pendingRumorsAndEvents: []
               };
 
               let tickErrors = 0;
               let aiErrors = 0;
               let aiInvocations = 0;
+              let brutalExecutions = 0;
+              let disgustChecksTriggered = 0;
+              let contractEventsCount = 0;
+              let latestEconomy = null;
 
               for (let t = 1; t <= ticks; t++) {
                 state.meta.turn = t;
-                const ctx = { eventId: `${runId}_t${t}`, tick: t, seed, branchId, packs: modPacksResult.packs };
+                const ctx = {
+                  eventId: `${runId}_t${t}`,
+                  tick: t,
+                  seed,
+                  branchId,
+                  cullingRadius,
+                  economyTable: economyFile.data,
+                  packs: modPacks
+                };
 
                 if (tickFn) {
                   try {
                     const res = tickFn(state, ctx);
                     if (res && res.nextState) Object.assign(state, res.nextState);
+                    if (res && res.economySnapshot) latestEconomy = res.economySnapshot;
                   } catch (e) {
                     tickErrors++;
                   }
                 }
+
                 if (aiFn) {
                   try {
                     const aiRes = aiFn(state, ctx);
@@ -168,6 +297,36 @@ jobs:
                     aiErrors++;
                   }
                 }
+
+                // Inyección de evento de ejecución brutal + check de Asco en testigos
+                if ((isChaos && t % 12 === 0) || t === 15) {
+                  brutalExecutions++;
+                  const execEvent = { type: 'brutal_execution', eventId: `${runId}_t${t}_exec`, tick: t, seed, branchId };
+                  for (const enemy of state.activeZone.enemies) {
+                    const gain = isChaos ? 35 : 20;
+                    enemy.disgust.meter = Math.min(100, (enemy.disgust.meter || 0) + gain);
+                    if (enemy.disgust.meter >= (enemy.disgust.threshold || 50)) {
+                      disgustChecksTriggered++;
+                      let outcome = enemy.archetype === 'animal' ? 'terror_panic' : 'vomit_nausea';
+                      if (disgustFn) {
+                        try {
+                          const dRes = disgustFn(enemy, execEvent, ctx);
+                          if (dRes && dRes.outcome) outcome = dRes.outcome;
+                        } catch (_) {
+                          // fallback determinista de sandbox
+                        }
+                      }
+                      enemy.disgust.lastCheck = { tick: t, outcome };
+                      if (!enemy.conditions.includes(outcome)) enemy.conditions.push(outcome);
+                    }
+                  }
+                  if (registry) {
+                    const evalRes = registry.evaluateContractsOnEvent(state.contracts, execEvent, ctx);
+                    state.contracts = evalRes.contracts;
+                    contractEventsCount += evalRes.events.length;
+                  }
+                }
+
                 if (t % sampleEvery === 0 || t === 1 || t === ticks) {
                   eventsStream.write(JSON.stringify({
                     eventId: ctx.eventId,
@@ -177,9 +336,34 @@ jobs:
                     aiInvocations,
                     aiErrors,
                     tickErrors,
-                    enemyCount: state.activeZone.enemies.length
+                    brutalExecutions,
+                    disgustChecksTriggered,
+                    contractEventsCount,
+                    enemyCount: state.activeZone.enemies.length,
+                    clock: state.worldClock,
+                    economySnapshot: latestEconomy
                   }) + '\n');
                 }
+              }
+
+              const resolvedMods = registry
+                ? registry.collectModifiers(state.player, state.contracts).length
+                : inventory.reduce((acc, it) => acc + (it.modifiers?.length || 0), 0);
+
+              itemsAudit.push({
+                runId,
+                inventoryCount: inventory.length,
+                resolvedModifierNodes: resolvedMods
+              });
+
+              for (const c of state.contracts) {
+                contractsAudit.push({
+                  runId,
+                  contractId: c.contractId,
+                  kind: c.kind,
+                  status: c.status,
+                  progress: c.progress
+                });
               }
 
               matrixSummary.push({
@@ -187,19 +371,30 @@ jobs:
                 branchId,
                 seed,
                 ticks,
+                cullingRadius,
                 tickFnDetected: Boolean(tickFn),
                 aiFnDetected: Boolean(aiFn),
+                disgustFnDetected: Boolean(disgustFn),
+                registryActive: Boolean(registry),
                 aiInvocations,
                 tickErrors,
-                aiErrors
+                aiErrors,
+                brutalExecutions,
+                disgustChecksTriggered,
+                contractEventsCount
               });
             }
           }
 
           eventsStream.end();
+          fs.writeFileSync(path.join(outDir, 'items_audit.json'), JSON.stringify(itemsAudit, null, 2));
+          fs.writeFileSync(path.join(outDir, 'contracts_audit.json'), JSON.stringify(contractsAudit, null, 2));
           fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify({
             generatedAt: new Date().toISOString(),
-            modPacks: modPacksResult,
+            modDirs,
+            modPacks,
+            modWarnings,
+            economyChunksLoaded: economyFile.ok ? (economyFile.data.chunks || []).length : 0,
             modules: Object.fromEntries(
               Object.entries(loaded).map(([k, v]) => [k, { ok: v.ok, error: v.error, keys: v.keys }])
             ),
@@ -207,6 +402,15 @@ jobs:
           }, null, 2));
           console.log(`Completed ${matrixSummary.length} sandbox runs.`);
           EOF
+
+      - name: Collect existing repo logs if present
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifacts/sandbox-run/collected-logs
+          find . -maxdepth 4 -type f \( -name "*.log" -o -name "*log*.json" -o -name "*autotest*" \) \
+            -not -path "./artifacts/*" -not -path "./.git/*" \
+            -exec cp --parents {} artifacts/sandbox-run/collected-logs/ \; || true
 
       - name: Upload sandbox logs & matrix artifacts
         if: always()
