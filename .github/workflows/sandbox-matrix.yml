@@ -15,6 +15,10 @@ on:
         description: 'Ramas o variantes de sandbox separadas por coma'
         default: 'main,brutal_chaos,mod_pack_alpha'
         required: false
+      sample_every:
+        description: 'Intervalo de muestreo en events.ndjson'
+        default: '15'
+        required: false
   schedule:
     - cron: '0 6 * * *'
 
@@ -35,31 +39,6 @@ jobs:
           node-version: '22'
           cache-dependency-lockfile: false
 
-      - name: Inspect available core & mod hooks
-        id: probe
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/sandbox-run
-          node -e '
-            const fs = require("fs");
-            const targets = [
-              "core/index.js",
-              "core/engine/worldTick.js",
-              "core/engine/logger.js",
-              "core/engine/autotest_logger.js",
-              "core/rules/enemy_ai.js",
-              "core/rules/detection.js",
-              "core/rules/stealth_control.js",
-              "core/rules/sanity_disgust.js",
-              "core/state/schema.js",
-              "core/state/clone.js"
-            ];
-            const report = targets.map(p => ({ path: p, exists: fs.existsSync(p) }));
-            fs.writeFileSync("artifacts/sandbox-run/probe.json", JSON.stringify(report, null, 2));
-            console.log(JSON.stringify(report, null, 2));
-          '
-
       - name: Run multi-scenario sandbox & Enemy AI runner
         id: sim
         shell: bash
@@ -67,6 +46,7 @@ jobs:
           SANDBOX_SEEDS: ${{ inputs.seeds }}
           SANDBOX_TICKS: ${{ inputs.ticks_per_run }}
           SANDBOX_BRANCHES: ${{ inputs.branches }}
+          SANDBOX_SAMPLE_EVERY: ${{ inputs.sample_every }}
         run: |
           set -euo pipefail
           node - <<'EOF'
@@ -77,18 +57,21 @@ jobs:
           fs.mkdirSync(outDir, { recursive: true });
 
           const seeds = (process.env.SANDBOX_SEEDS || '1337,4242,9001')
-            .split(',').map(s => Number(s.trim())).filter(n => !Number.isNaN(n));
+            .split(',').map((s) => Number(s.trim())).filter((n) => !Number.isNaN(n));
           const ticks = Math.max(1, Number(process.env.SANDBOX_TICKS || '120') || 120);
           const branches = (process.env.SANDBOX_BRANCHES || 'main,brutal_chaos,mod_pack_alpha')
-            .split(',').map(s => s.trim()).filter(Boolean);
+            .split(',').map((s) => s.trim()).filter(Boolean);
+          const sampleEvery = Math.max(1, Number(process.env.SANDBOX_SAMPLE_EVERY || '15') || 15);
 
           const safeRequire = (rel) => {
             const full = path.resolve(rel);
-            if (!fs.existsSync(full)) return { ok: false, error: 'missing_file', mod: null };
+            if (!fs.existsSync(full)) return { ok: false, error: 'missing_file', mod: null, keys: [] };
             try {
-              return { ok: true, error: null, mod: require(full) };
+              const mod = require(full);
+              const keys = mod && typeof mod === 'object' ? Object.keys(mod) : [typeof mod];
+              return { ok: true, error: null, mod, keys };
             } catch (err) {
-              return { ok: false, error: err.message, mod: null };
+              return { ok: false, error: err.message, mod: null, keys: [] };
             }
           };
 
@@ -102,12 +85,9 @@ jobs:
             schema: safeRequire('core/state/schema.js'),
             clone: safeRequire('core/state/clone.js'),
             logger: safeRequire('core/engine/logger.js'),
-            autotest: safeRequire('core/engine/autotest_logger.js')
+            autotest: safeRequire('core/engine/autotest_logger.js'),
+            modLoader: safeRequire('core/mods/modLoader.js')
           };
-
-          const modDirs = ['mods', 'data'].filter(d => fs.existsSync(d));
-          const eventsStream = fs.createWriteStream(path.join(outDir, 'events.ndjson'));
-          const matrixSummary = [];
 
           const pickFn = (mod, names) => {
             if (!mod) return null;
@@ -118,24 +98,49 @@ jobs:
           };
 
           const tickFn = pickFn(loaded.worldTick.mod, ['runWorldTick', 'worldTick', 'stepWorld', 'tick']);
-          const aiFn = pickFn(loaded.enemyAi.mod, ['stepEnemyAI', 'evaluateEnemyAI', 'updateEnemies', 'enemyAI']);
+          const aiFn = pickFn(loaded.enemyAi.mod, [
+            'stepEnemyAI', 'evaluateEnemyAI', 'updateEnemies', 'enemyAI',
+            'runEnemyAI', 'decideEnemyAction', 'tickEnemyAI', 'processEnemies'
+          ]);
+
+          const modPacksResult = loaded.modLoader.ok && typeof loaded.modLoader.mod.loadModPacks === 'function'
+            ? loaded.modLoader.mod.loadModPacks('mods', 1)
+            : { packs: [], warnings: ['modLoader_unavailable'] };
+
+          const eventsStream = fs.createWriteStream(path.join(outDir, 'events.ndjson'));
+          const matrixSummary = [];
 
           for (const branchId of branches) {
             for (const seed of seeds) {
               const runId = `${branchId}__seed_${seed}`;
+              const isChaos = branchId === 'brutal_chaos';
               const state = {
                 meta: { schemaVersion: 1, seed, branchId, parentBranchId: 'main', turn: 0, phase: 'sandbox' },
-                player: { hp: 20, sanity: branchId === 'brutal_chaos' ? 20 : 85, insanity: branchId === 'brutal_chaos' ? 80 : 15, stealthState: 'hidden' },
+                worldClock: { day: 1, timeBlock: 'dusk', weather: 'clear' },
+                player: {
+                  id: 'player',
+                  position: { zoneId: 'sector_01', x: 0, y: 0 },
+                  hp: { current: 20, max: 20 },
+                  sanity: isChaos ? 20 : 85,
+                  insanity: isChaos ? 80 : 15,
+                  stealthState: 'hidden',
+                  extraDice: ['1d6']
+                },
                 activeZone: {
                   id: 'sector_01',
+                  adjacentZoneIds: ['sector_02'],
+                  grid: { width: 16, height: 16, obstacles: [], interactiveProps: [] },
                   enemies: [
-                    { id: 'e_sent', archetype: 'sentient', awareness: 'ignorante', disgust: 0, hp: 12 },
-                    { id: 'e_hunt', archetype: 'intelligent', awareness: 'sospechoso', disgust: 10, hp: 15 },
-                    { id: 'e_beast', archetype: 'animal', awareness: 'ignorante', disgust: 0, hp: 18 }
+                    { id: 'e_sent', archetype: 'sentient', position: { x: 4, y: 2 }, hp: { current: 12, max: 12 }, awareness: { level: 'ignorante', meter: 0, hasLineOfSight: false }, disgust: { meter: 0, threshold: 50, lastCheck: null }, conditions: [], captured: false },
+                    { id: 'e_hunt', archetype: 'intelligent', position: { x: 6, y: 4 }, hp: { current: 15, max: 15 }, awareness: { level: 'sospechoso', meter: 25, hasLineOfSight: false }, disgust: { meter: 10, threshold: 50, lastCheck: null }, conditions: [], captured: false },
+                    { id: 'e_beast', archetype: 'animal', position: { x: 8, y: 1 }, hp: { current: 18, max: 18 }, awareness: { level: 'ignorante', meter: 0, hasLineOfSight: false }, disgust: { meter: 0, threshold: 50, lastCheck: null }, conditions: [], captured: false }
                   ]
                 },
-                distantRegions: { perimetro_norte: { tension: 0.2 }, camino_llano: { tension: 0.35 } },
-                modHooks: { unlimitedSandbox: true, modDirs }
+                distantRegions: {
+                  perimetro_norte: { tension: 0.2 },
+                  camino_llano: { tension: 0.35 }
+                },
+                pendingRumorsAndEvents: []
               };
 
               let tickErrors = 0;
@@ -144,9 +149,11 @@ jobs:
 
               for (let t = 1; t <= ticks; t++) {
                 state.meta.turn = t;
+                const ctx = { eventId: `${runId}_t${t}`, tick: t, seed, branchId, packs: modPacksResult.packs };
+
                 if (tickFn) {
                   try {
-                    const res = tickFn(state, { tick: t, seed, branchId });
+                    const res = tickFn(state, ctx);
                     if (res && res.nextState) Object.assign(state, res.nextState);
                   } catch (e) {
                     tickErrors++;
@@ -154,15 +161,16 @@ jobs:
                 }
                 if (aiFn) {
                   try {
-                    aiFn(state, { tick: t, seed, branchId });
+                    const aiRes = aiFn(state, ctx);
+                    if (aiRes && aiRes.nextState) Object.assign(state, aiRes.nextState);
                     aiInvocations++;
                   } catch (e) {
                     aiErrors++;
                   }
                 }
-                if (t % 15 === 0 || t === 1 || t === ticks) {
+                if (t % sampleEvery === 0 || t === 1 || t === ticks) {
                   eventsStream.write(JSON.stringify({
-                    eventId: `${runId}_t${t}`,
+                    eventId: ctx.eventId,
                     tick: t,
                     seed,
                     branchId,
@@ -191,21 +199,14 @@ jobs:
           eventsStream.end();
           fs.writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify({
             generatedAt: new Date().toISOString(),
-            modDirs,
-            modules: Object.fromEntries(Object.entries(loaded).map(([k, v]) => [k, { ok: v.ok, error: v.error }])),
+            modPacks: modPacksResult,
+            modules: Object.fromEntries(
+              Object.entries(loaded).map(([k, v]) => [k, { ok: v.ok, error: v.error, keys: v.keys }])
+            ),
             runs: matrixSummary
           }, null, 2));
           console.log(`Completed ${matrixSummary.length} sandbox runs.`);
           EOF
-
-      - name: Collect existing repo logs if present
-        if: always()
-        shell: bash
-        run: |
-          mkdir -p artifacts/sandbox-run/collected-logs
-          find . -maxdepth 4 -type f \( -name "*.log" -o -name "*log*.json" -o -name "*autotest*" \) \
-            -not -path "./artifacts/*" -not -path "./.git/*" \
-            -exec cp --parents {} artifacts/sandbox-run/collected-logs/ \; || true
 
       - name: Upload sandbox logs & matrix artifacts
         if: always()
