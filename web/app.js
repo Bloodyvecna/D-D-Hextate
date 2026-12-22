@@ -1,4 +1,4 @@
-import { hasLineOfSight, loadCorePngPalette, move } from '../core/index.js';
+import { hasLineOfSight, loadCorePngPalette, move } from './core-browser.js';
 import { BIOMES, generateWorldDraft, rerollWorldDraft } from './worldGen.js';
 
 const SAVE_KEY = 'estrella_amanecer_save_v1';

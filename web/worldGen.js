@@ -1,4 +1,4 @@
-import { compilePngToChunks, loadCorePngPalette } from '../core/index.js';
+import { compilePngToChunks, loadCorePngPalette } from './core-browser.js';
 
 export const BIOMES = [
   { id: 'llano_seco', label: 'Llano Seco', baseNoise: 1.0, lightBias: 0.85, wetness: 0.05 },
