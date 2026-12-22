@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Generador de Mapas y PNG — Estrella del Amanecer</title>
+  <style>
+    :root {
+      --bg: #080c12;
+      --panel: #101722;
+      --border: #25344d;
+      --text: #e6edf3;
+      --muted: #93a4bc;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    .shell { max-width: 980px; margin: 0 auto; display: grid; gap: 10px; }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: end;
+      margin-bottom: 10px;
+    }
+    label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    input, select, button {
+      min-height: 34px;
+      padding: 6px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: #0b1018;
+      color: var(--text);
+      font-size: 12px;
+    }
+    button { background: #0f2942; border-color: var(--accent); font-weight: 600; cursor: pointer; }
+    .view-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+    canvas, img {
+      width: 100%;
+      image-rendering: pixelated;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #06090f;
+    }
+    pre {
+      margin: 8px 0 0;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #06090f;
+      color: #bae6fd;
+      font-size: 11.5px;
+      overflow: auto;
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <section class="panel">
+      <div class="controls">
+        <label>Seed <input id="seedInput" type="number" value="1337" /></label>
+        <label>Rama <input id="branchInput" type="text" value="main" /></label>
+        <label>Preset
+          <select id="presetSelect">
+            <option value="city_16">city_16</option>
+            <option value="campamento_16">campamento_16</option>
+            <option value="wilderness_16">wilderness_16</option>
+            <option value="ruins_32">ruins_32</option>
+          </select>
+        </label>
+        <button id="btnGenerate" type="button">Generar Mapa + PNG</button>
+        <button id="btnDownloadPng" type="button">Descargar PNG</button>
+      </div>
+      <div class="view-row">
+        <div>
+          <canvas id="mapCanvas" width="16" height="16"></canvas>
+        </div>
+        <div>
+          <img id="pngPreview" alt="Vista previa PNG generada" />
+        </div>
+      </div>
+      <pre id="metaOutput"></pre>
+    </section>
+  </main>
+  <script type="module" src="./map-generator.js"></script>
+</body>
+</html>
