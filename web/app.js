@@ -1,5 +1,9 @@
 import { hasLineOfSight, loadCorePngPalette, move } from './core-browser.js';
-import { BIOMES, generateWorldDraft, rerollWorldDraft } from './worldGen.js';
+import { BIOMES, generateWorldDraft, rerollWorldDraft, serializeChunk } from './worldGen.js';
+import {
+  chunkFromTypeGrid, drawChunkToCanvas, movePlayer as chunkMovePlayer,
+  hasLineOfSight as chunkLOS, isWalkable, getTile
+} from './chunk-engine.js';
 import { tileColor, tileDef, TILE_FLOOR, TILE_WALL, TILE_DOOR, TILE_COVER, TILE_SPAWN } from './tile-system.js';
 
 const SAVE_KEY = 'estrella_amanecer_save_v1';
@@ -19,7 +23,7 @@ const TILE_LABELS = {
 const palette = loadCorePngPalette();
 
 const uiState = {
-  screen: 'MAIN_MENU', // MAIN_MENU | WORLD_GEN | PLAYING
+  screen: 'MAIN_MENU',
   draft: generateWorldDraft({ seed: 1337, biomeId: BIOMES[0].id, branchId: 'draft-1337', palette }),
   selectedLocationId: null,
   hoverTile: null,
@@ -29,80 +33,50 @@ const uiState = {
 const appEl = document.getElementById('app');
 
 function hasSave() {
-  try {
-    return Boolean(localStorage.getItem(SAVE_KEY));
-  } catch {
-    return false;
-  }
+  try { return Boolean(localStorage.getItem(SAVE_KEY)); } catch { return false; }
 }
 
 function saveGame(game) {
-  try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(game));
-  } catch {
-    // Ignorar errores de almacenamiento en entornos restringidos
-  }
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(game)); } catch { }
 }
 
 function loadGame() {
-  try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
+  try { const raw = localStorage.getItem(SAVE_KEY); return raw ? JSON.parse(raw) : null; } catch { return null; }
 }
 
 function drawWorldCanvas(canvas, draft, playerPos = null, selectedLoc = null) {
-  const ctx = canvas.getContext('2d');
-  const size = draft.chunk.size;
-  const cell = canvas.width / size;
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const [r, g, b, a] = tileColor(draft.grid[y][x], x, y);
-      ctx.fillStyle = `rgba(${r},${g},${b},${a / 255})`;
-      ctx.fillRect(x * cell, y * cell, cell, cell);
-      ctx.strokeStyle = 'rgba(0,0,0,0.28)';
-      ctx.strokeRect(x * cell, y * cell, cell, cell);
-    }
-  }
-
-  for (const loc of draft.locations) {
-    const active = selectedLoc && selectedLoc.id === loc.id;
-    ctx.strokeStyle = active ? '#fbbf24' : '#ffffff';
-    ctx.lineWidth = active ? 3 : 1.5;
-    ctx.strokeRect(loc.x * cell + 2, loc.y * cell + 2, cell - 4, cell - 4);
-  }
-
-  if (playerPos) {
-    ctx.fillStyle = '#ef4444';
-    ctx.beginPath();
-    ctx.arc((playerPos.x + 0.5) * cell, (playerPos.y + 0.5) * cell, cell * 0.34, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  drawChunkToCanvas(canvas, draft.chunk, {
+    playerPos,
+    selectedLoc,
+    locations: draft.locations
+  });
 }
 
 function startNewGameInLocation() {
-  const loc = uiState.draft.locations.find((l) => l.id === uiState.selectedLocationId) || uiState.draft.locations[0];
-  const branchId = `run-${uiState.draft.seed}-${loc.id}`;
+  const d = uiState.draft;
+  const loc = d.locations.find((l) => l.id === uiState.selectedLocationId) || d.locations[0];
+  const branchId = `run-${d.seed}-${loc.id}`;
+  // Guardar mundo completo (draft + chunk serializado) al iniciar partida
   uiState.game = {
-    seed: uiState.draft.seed,
-    biome: uiState.draft.biome,
+    seed: d.seed,
+    biome: d.biome,
     location: loc,
     branchId,
-    chunk: structuredClone(uiState.draft.chunk),
-    grid: structuredClone(uiState.draft.grid),
+    chunk: serializeChunk(d.chunk),
+    grid: d.grid,
     player: { x: loc.x, y: loc.y },
     tick: 0,
+    type: d.type || 'classic',
+    provinces: d.provinces,
+    burgs: d.burgs,
     logs: [
       {
         level: 'INFO',
         code: 'RUN_START',
         tick: 0,
-        seed: uiState.draft.seed,
+        seed: d.seed,
         branchId,
-        message: `Iniciado en ${loc.label} (${loc.x},${loc.y}) · Semilla ${uiState.draft.seed}`
+        message: `Iniciado en ${loc.label} (${loc.x},${loc.y}) · Semilla ${d.seed}`
       }
     ]
   };
@@ -119,17 +93,20 @@ function stepPlayer(dx, dy) {
     tick: g.tick,
     seed: g.seed,
     branchId: g.branchId,
-    logs: [...g.logs]
+    logs: [...(g.logs || [])]
   };
-  const next = move(prevSnapshot, g.chunk, dx, dy);
+  // Rehidratar chunk desde serializado si es necesario
+  const chunk = g.chunk.typeGrid ? g.chunk : chunkFromTypeGrid('chunk', 0, 0, g.grid || []);
+  const next = chunkMovePlayer(prevSnapshot, chunk, dx, dy);
   const lastLog = next.logs.at(-1);
   if (lastLog?.code === 'MOVE_BLOCKED') {
     lastLog.message = `WARN MOVE_BLOCKED hacia (${lastLog.to.x},${lastLog.to.y}) en tick ${lastLog.tick}`;
   } else if (lastLog?.code === 'MOVE_OK') {
     lastLog.message = `INFO MOVE_OK (${lastLog.to.x},${lastLog.to.y}) · ruido=${lastLog.effectiveNoise.toFixed(1)} · perc=${lastLog.effectivePerception}`;
   }
-  const enemy = { x: Math.min(g.chunk.size - 2, g.location.x + 2), y: g.location.y };
-  const los = hasLineOfSight(g.chunk, next.player, enemy);
+
+  const enemy = { x: Math.min((chunk.size || 16) - 2, g.location.x + 2), y: g.location.y };
+  const los = chunkLOS(chunk, next.player, enemy);
   next.logs.push({
     level: 'INFO',
     code: 'LOS_CHECK',
@@ -139,12 +116,7 @@ function stepPlayer(dx, dy) {
     message: `LOS hacia vigía (${enemy.x},${enemy.y}): ${los ? 'VISIBLE' : 'CORTADA'}`
   });
 
-  uiState.game = {
-    ...g,
-    player: next.player,
-    tick: next.tick,
-    logs: next.logs
-  };
+  uiState.game = { ...g, player: next.player, tick: next.tick, logs: next.logs };
   saveGame(uiState.game);
   render();
 }
@@ -198,6 +170,8 @@ function renderWorldGen() {
   const selectedLoc = d.locations.find((l) => l.id === uiState.selectedLocationId) || d.locations[0];
   uiState.selectedLocationId = selectedLoc.id;
 
+  const biomeLabel = d.biome?.label || d.biome?.id || 'Desconocido';
+
   appEl.innerHTML = `
     <div class="rw-creator">
       <section class="rw-card">
@@ -221,6 +195,10 @@ function renderWorldGen() {
           <div class="rw-kv"><span>Transitable</span><strong>${d.stats.walkablePct}%</strong></div>
           <div class="rw-kv"><span>Cobertura</span><strong>${d.stats.coverTiles}</strong></div>
           <div class="rw-kv"><span>Obstáculos</span><strong>${d.stats.obstacles}</strong></div>
+          ${d.type === 'azgaar' ? `
+          <div class="rw-kv"><span>Provincias</span><strong>${d.stats.provinces}</strong></div>
+          <div class="rw-kv"><span>Ciudades</span><strong>${d.stats.burgs}</strong></div>
+          ` : ''}
         </div>
         <h3>Locación inicial</h3>
         <div class="rw-menu-list">
@@ -247,18 +225,20 @@ function renderWorldGen() {
 
   canvas.onmousemove = (ev) => {
     const rect = canvas.getBoundingClientRect();
-    const x = Math.min(d.chunk.size - 1, Math.max(0, Math.floor(((ev.clientX - rect.left) / rect.width) * d.chunk.size)));
-    const y = Math.min(d.chunk.size - 1, Math.max(0, Math.floor(((ev.clientY - rect.top) / rect.height) * d.chunk.size)));
-    const hex = d.grid[y][x];
+    const size = d.chunk.size;
+    const x = Math.min(size - 1, Math.max(0, Math.floor(((ev.clientX - rect.left) / rect.width) * size)));
+    const y = Math.min(size - 1, Math.max(0, Math.floor(((ev.clientY - rect.top) / rect.height) * size)));
+    const type = d.grid[y][x];
     const env = d.chunk.environmentVars[y][x];
     document.getElementById('hover-readout').textContent =
-      `Tile (${x},${y}) · ${TILE_LABELS[hex] || hex} · ruido x${env.noiseMultiplier} · perc ${env.perceptionModifier >= 0 ? '+' : ''}${env.perceptionModifier}`;
+      `Tile (${x},${y}) · ${TILE_LABELS[type] || type} · ruido x${env.noiseMultiplier} · perc ${env.perceptionModifier >= 0 ? '+' : ''}${env.perceptionModifier}`;
   };
 
   canvas.onclick = (ev) => {
     const rect = canvas.getBoundingClientRect();
-    const x = Math.min(d.chunk.size - 1, Math.max(0, Math.floor(((ev.clientX - rect.left) / rect.width) * d.chunk.size)));
-    const y = Math.min(d.chunk.size - 1, Math.max(0, Math.floor(((ev.clientY - rect.top) / rect.height) * d.chunk.size)));
+    const size = d.chunk.size;
+    const x = Math.min(size - 1, Math.max(0, Math.floor(((ev.clientX - rect.left) / rect.width) * size)));
+    const y = Math.min(size - 1, Math.max(0, Math.floor(((ev.clientY - rect.top) / rect.height) * size)));
     const nearest = d.locations.reduce((best, loc) => {
       const dist = Math.hypot(loc.x - x, loc.y - y);
       return dist < best.dist ? { loc, dist } : best;
@@ -270,7 +250,7 @@ function renderWorldGen() {
   document.getElementById('btn-apply-seed').onclick = () => {
     const seed = Number(document.getElementById('inp-seed').value) || 1337;
     const biomeId = document.getElementById('sel-biome').value;
-    uiState.draft = generateWorldDraft({ seed, biomeId, branchId: `draft-${seed}`, palette });
+    uiState.draft = generateWorldDraft({ seed, biomeId, branchId: `draft-${seed}`, palette, size: d.chunk?.size || 16 });
     uiState.selectedLocationId = uiState.draft.locations[0]?.id || null;
     render();
   };
@@ -298,10 +278,12 @@ function renderWorldGen() {
 
 function renderPlaying() {
   const g = uiState.game;
+  const chunk = g.chunk.typeGrid ? g.chunk : chunkFromTypeGrid('chunk', 0, 0, g.grid || []);
+
   appEl.innerHTML = `
     <div class="rw-hud">
       <header class="rw-topbar">
-        <div><strong>${g.location.label}</strong> · Bioma: ${g.biome.label} · Semilla: ${g.seed} · Tick: ${g.tick}</div>
+        <div><strong>${g.location.label}</strong> · Bioma: ${g.biome.label} · Semilla: ${g.seed} · Tick: ${g.tick} · Tipo: ${g.type || 'classic'}</div>
         <div class="rw-row">
           <button id="btn-hud-world" class="rw-btn rw-btn--compact">Regenerar mundo</button>
           <button id="btn-hud-menu" class="rw-btn rw-btn--compact">Menú principal</button>
@@ -314,6 +296,7 @@ function renderPlaying() {
         <aside class="rw-card">
           <h2>Control Local</h2>
           <div class="rw-kv"><span>Posición</span><strong>(${g.player.x}, ${g.player.y})</strong></div>
+          <div class="rw-kv"><span>Casilla</span><strong>${getTile(chunk, g.player.x, g.player.y) || '?'}</strong></div>
           <div class="rw-row">
             <button id="m-up" class="rw-btn rw-btn--compact">Norte (W)</button>
             <button id="m-down" class="rw-btn rw-btn--compact">Sur (S)</button>
@@ -322,7 +305,7 @@ function renderPlaying() {
           </div>
           <h3>Registro</h3>
           <div class="rw-log">
-            ${g.logs.slice().reverse().map((l) => `
+            ${(g.logs || []).slice().reverse().map((l) => `
               <div class="${l.level === 'WARN' ? 'rw-log-warn' : 'rw-log-info'}">[t${l.tick}] ${l.message}</div>
             `).join('')}
           </div>

@@ -347,3 +347,16 @@ export function hasLineOfSightTile(chunk, from, to) {
   }
   return true;
 }
+
+// Constantes de tipo de casilla nombradas (para importación directa)
+export const TILE_FLOOR = "floor";
+export const TILE_WALL = "wall";
+export const TILE_DOOR = "door";
+export const TILE_COVER = "cover";
+export const TILE_SPAWN = "spawn";
+export const TILE_STAIRS = "stairs";
+export const TILE_CHEST = "chest";
+export const TILE_WATER = "water";
+export const TILE_SHADOW = "shadow";
+export const TILE_ECHO = "echo";
+export const TILE_LIGHT = "light";
