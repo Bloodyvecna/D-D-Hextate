@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Generador de Mapas y PNG — Estrella del Amanecer</title>
+  <title>Generador de Mazmorras — Estrella del Amanecer</title>
   <style>
     :root {
       --bg: #080c12;
@@ -19,9 +19,10 @@
       padding: 12px;
       background: var(--bg);
       color: var(--text);
-      font-family: system-ui, -apple-system, sans-serif;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
     }
     .shell { max-width: 980px; margin: 0 auto; display: grid; gap: 10px; }
+    h1 { margin: 0 0 8px; font-size: 16px; text-transform: uppercase; letter-spacing: 0.1em; color: #fbbf24; }
     .panel {
       background: var(--panel);
       border: 1px solid var(--border);
@@ -36,6 +37,7 @@
       margin-bottom: 10px;
     }
     label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+    label span { font-size: 11px; }
     input, select, button {
       min-height: 34px;
       padding: 6px 10px;
@@ -44,16 +46,21 @@
       background: #0b1018;
       color: var(--text);
       font-size: 12px;
+      font-family: inherit;
     }
     button { background: #0f2942; border-color: var(--accent); font-weight: 600; cursor: pointer; }
-    .view-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+    button:hover { background: #163254; }
+    .view-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; align-items: start; }
     canvas, img {
       width: 100%;
       image-rendering: pixelated;
       border: 1px solid var(--border);
       border-radius: 8px;
       background: #06090f;
+      display: block;
+      margin: 0 auto;
     }
+    .preview-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; }
     pre {
       margin: 8px 0 0;
       padding: 10px;
@@ -63,35 +70,37 @@
       color: #bae6fd;
       font-size: 11.5px;
       overflow: auto;
+      max-height: 300px;
     }
+    .hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
   </style>
 </head>
 <body>
   <main class="shell">
+    <h1>Generador de Mazmorras (estilo Dungeon Scrawl)</h1>
     <section class="panel">
       <div class="controls">
-        <label>Seed <input id="seedInput" type="number" value="1337" /></label>
-        <label>Rama <input id="branchInput" type="text" value="main" /></label>
-        <label>Preset
-          <select id="presetSelect">
-            <option value="city_16">city_16</option>
-            <option value="campamento_16">campamento_16</option>
-            <option value="wilderness_16">wilderness_16</option>
-            <option value="ruins_32">ruins_32</option>
-          </select>
-        </label>
-        <button id="btnGenerate" type="button">Generar Mapa + PNG</button>
+        <label>Seed <span>semilla aleatoria</span><input id="seedInput" type="number" value="1337" /></label>
+        <label>Rama <span>branchId</span><input id="branchInput" type="text" value="main" /></label>
+        <label>Ancho <span>casillas</span><input id="widthInput" type="number" value="48" /></label>
+        <label>Alto <span>casillas</span><input id="heightInput" type="number" value="48" /></label>
+        <label>Mín. habitaciones <span></span><input id="minRoomsInput" type="number" value="4" /></label>
+        <label>Máx. habitaciones <span></span><input id="maxRoomsInput" type="number" value="10" /></label>
+        <button id="btnGenerate" type="button">Generar Mazmorra</button>
         <button id="btnDownloadPng" type="button">Descargar PNG</button>
       </div>
       <div class="view-row">
-        <div>
-          <canvas id="mapCanvas" width="16" height="16"></canvas>
+        <div class="preview-wrap">
+          <div style="font-size:11px;color:var(--muted);text-align:center">Vista previa (canvas)</div>
+          <canvas id="mapCanvas" width="48" height="48"></canvas>
         </div>
-        <div>
+        <div class="preview-wrap">
+          <div style="font-size:11px;color:var(--muted);text-align:center">Vista previa PNG</div>
           <img id="pngPreview" alt="Vista previa PNG generada" />
         </div>
       </div>
       <pre id="metaOutput"></pre>
+      <p class="hint">Estilo Dungeon Scrawl: habitaciones rectangulares, pasillos, muros gruesos, puertas, escaleras, cofres y cobertura táctica. El PNG se genera nativamente en el navegador (sin Node).</p>
     </section>
   </main>
   <script type="module" src="./map-generator.js"></script>

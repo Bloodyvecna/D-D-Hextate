@@ -1,19 +1,19 @@
 import { hasLineOfSight, loadCorePngPalette, move } from './core-browser.js';
 import { BIOMES, generateWorldDraft, rerollWorldDraft } from './worldGen.js';
+import { tileColor, tileDef, TILE_FLOOR, TILE_WALL, TILE_DOOR, TILE_COVER, TILE_SPAWN } from './tile-system.js';
 
 const SAVE_KEY = 'estrella_amanecer_save_v1';
-const COLOR_LABELS = {
-  '#1A1A1A': 'Muro',
-  '#C8C8C8': 'Calle',
-  '#8B5A2B': 'Barricada',
-  '#6E6E6E': 'Escombros',
-  '#4FC3F7': 'Ventana',
-  '#D97706': 'Puerta',
-  '#22C55E': 'Spawn',
-  '#2563EB': 'Charco (ruido)',
-  '#312E81': 'Sombra',
-  '#A855F7': 'Eco',
-  '#FACC15': 'Foco'
+const TILE_LABELS = {
+  [TILE_FLOOR]: 'Suelo',
+  [TILE_WALL]: 'Muro',
+  [TILE_DOOR]: 'Puerta',
+  [TILE_COVER]: 'Cobertura',
+  [TILE_SPAWN]: 'Spawn',
+  cover: 'Escombros',
+  water: 'Charco',
+  shadow: 'Sombra',
+  echo: 'Eco',
+  light: 'Foco',
 };
 
 const palette = loadCorePngPalette();
@@ -60,7 +60,8 @@ function drawWorldCanvas(canvas, draft, playerPos = null, selectedLoc = null) {
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      ctx.fillStyle = draft.grid[y][x];
+      const [r, g, b, a] = tileColor(draft.grid[y][x], x, y);
+      ctx.fillStyle = `rgba(${r},${g},${b},${a / 255})`;
       ctx.fillRect(x * cell, y * cell, cell, cell);
       ctx.strokeStyle = 'rgba(0,0,0,0.28)';
       ctx.strokeRect(x * cell, y * cell, cell, cell);
@@ -251,7 +252,7 @@ function renderWorldGen() {
     const hex = d.grid[y][x];
     const env = d.chunk.environmentVars[y][x];
     document.getElementById('hover-readout').textContent =
-      `Tile (${x},${y}) · ${COLOR_LABELS[hex] || hex} · ruido x${env.noiseMultiplier} · perc ${env.perceptionModifier >= 0 ? '+' : ''}${env.perceptionModifier}`;
+      `Tile (${x},${y}) · ${TILE_LABELS[hex] || hex} · ruido x${env.noiseMultiplier} · perc ${env.perceptionModifier >= 0 ? '+' : ''}${env.perceptionModifier}`;
   };
 
   canvas.onclick = (ev) => {
