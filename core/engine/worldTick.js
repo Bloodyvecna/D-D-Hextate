@@ -1,7 +1,23 @@
-const fs = require('fs');
-const path = require('path');
-
 const TIME_BLOCKS = Object.freeze(['dawn', 'day', 'dusk', 'night']);
+
+const DEFAULT_ECONOMY_TABLE = Object.freeze({
+  schemaVersion: 1,
+  pricingModel: {
+    weights: {
+      scarcity: 0.55,
+      need: 0.45,
+      distancePerChunk: 0.08,
+      warTension: 0.35,
+      blightOrDisgust: 0.3,
+      tradeRouteHealth: -0.25,
+      seasonMod: 0.2,
+      modBias: 1.0
+    },
+    clampMinMult: 0.35,
+    clampMaxMult: 4.5
+  },
+  chunks: []
+});
 
 function clamp(n, min, max) {
   return Math.max(min, Math.min(max, n));
@@ -29,6 +45,13 @@ function mulberry32(seedInt) {
 }
 
 function safeClone(value, seen = new WeakMap()) {
+  if (typeof structuredClone === 'function' && seen.size === 0) {
+    try {
+      return structuredClone(value);
+    } catch {
+      // Fallback recursivo para objetos con ciclos o no clonables
+    }
+  }
   if (value === null || typeof value !== 'object') return value;
   if (seen.has(value)) return seen.get(value);
   if (Array.isArray(value)) {
@@ -47,12 +70,42 @@ function safeClone(value, seen = new WeakMap()) {
   return obj;
 }
 
-function loadDefaultEconomyTable() {
-  const candidate = path.resolve(__dirname, '../../data/economy_chunks.json');
-  if (!fs.existsSync(candidate)) {
-    return { schemaVersion: 1, pricingModel: {}, chunks: [] };
+function isNodeRuntime() {
+  return typeof process !== 'undefined' && Boolean(process.versions?.node);
+}
+
+async function loadNodeEconomyTable() {
+  const fsMod = await import('node:fs');
+  const pathMod = await import('node:path');
+  const urlMod = await import('node:url');
+  const dir = pathMod.dirname(urlMod.fileURLToPath(import.meta.url));
+  const candidate = pathMod.resolve(dir, '../../data/economy_chunks.json');
+  if (!fsMod.existsSync(candidate)) {
+    return DEFAULT_ECONOMY_TABLE;
   }
-  return JSON.parse(fs.readFileSync(candidate, 'utf8'));
+  return JSON.parse(fsMod.readFileSync(candidate, 'utf8'));
+}
+
+export async function loadDefaultEconomyTable(options = {}) {
+  if (isNodeRuntime()) {
+    try {
+      return await loadNodeEconomyTable();
+    } catch {
+      return DEFAULT_ECONOMY_TABLE;
+    }
+  }
+  if (typeof fetch === 'function') {
+    const url = options.url || new URL('../../data/economy_chunks.json', import.meta.url).href;
+    try {
+      const res = await fetch(url);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch {
+      return DEFAULT_ECONOMY_TABLE;
+    }
+  }
+  return DEFAULT_ECONOMY_TABLE;
 }
 
 function computeChunkDistance(chunkId, activeZoneId, economyMap, fallbackDist = 1) {
@@ -68,7 +121,7 @@ function computeChunkDistance(chunkId, activeZoneId, economyMap, fallbackDist = 
   return Math.max(1, fallbackDist);
 }
 
-function computeCommodityPrice(commodity, distance, worldFactors, pricingModel) {
+export function computeCommodityPrice(commodity, distance, worldFactors, pricingModel) {
   const weights = pricingModel?.weights || {};
   const availability = clamp(Number(commodity.availability ?? 0.5), 0, 1);
   const need = clamp(Number(commodity.need ?? 0.5), 0, 1);
@@ -86,9 +139,9 @@ function computeCommodityPrice(commodity, distance, worldFactors, pricingModel) 
     need * (weights.need ?? 0.45) +
     distance * (weights.distancePerChunk ?? 0.08) +
     warTension * (weights.warTension ?? 0.35) +
-    blight * (weights.blightOrDisgust ?? 0.30) +
+    blight * (weights.blightOrDisgust ?? 0.3) +
     tradeHealth * (weights.tradeRouteHealth ?? -0.25) +
-    seasonMod * (weights.seasonMod ?? 0.20) +
+    seasonMod * (weights.seasonMod ?? 0.2) +
     modBias * (weights.modBias ?? 1.0);
 
   const minMult = Number(pricingModel?.clampMinMult ?? 0.35);
@@ -107,7 +160,7 @@ function computeCommodityPrice(commodity, distance, worldFactors, pricingModel) 
   };
 }
 
-function advanceClock(worldClock) {
+export function advanceClock(worldClock) {
   const prev = worldClock && typeof worldClock === 'object' ? worldClock : {};
   const currentBlock = TIME_BLOCKS.includes(prev.timeBlock) ? prev.timeBlock : 'dusk';
   const idx = TIME_BLOCKS.indexOf(currentBlock);
@@ -120,7 +173,7 @@ function advanceClock(worldClock) {
   };
 }
 
-function runWorldTick(state, ctx = {}) {
+export function runWorldTick(state, ctx = {}) {
   const nextState = safeClone(state || {});
   const meta = nextState.meta || (nextState.meta = {});
   const tick = Number.isFinite(ctx.tick) ? ctx.tick : (Number(meta.turn ?? 0) + 1);
@@ -136,7 +189,7 @@ function runWorldTick(state, ctx = {}) {
 
   nextState.worldClock = advanceClock(nextState.worldClock);
 
-  const table = ctx.economyTable || loadDefaultEconomyTable();
+  const table = ctx.economyTable || DEFAULT_ECONOMY_TABLE;
   const pricingModel = table.pricingModel || {};
   const econState = nextState.economy || (nextState.economy = { chunks: {}, prices: {} });
 
@@ -181,7 +234,7 @@ function runWorldTick(state, ctx = {}) {
         1
       );
       const nextNeed = clamp(
-        Number(curr.need ?? baseComm.need ?? 0.5) + (consume - restock) * 0.5 + (jitter * 0.4),
+        Number(curr.need ?? baseComm.need ?? 0.5) + (consume - restock) * 0.5 + jitter * 0.4,
         0.05,
         1
       );
@@ -209,8 +262,7 @@ function runWorldTick(state, ctx = {}) {
     econState.prices[id] = pricesOut;
     economySnapshot[id] = { distanceFromActive: dist, prices: pricesOut };
 
-    // Simulación probabilística por lotes en regiones lejanas (fuera del radio de render)
-    if (!isNear && Object.prototype.hasOwnProperty.call(distantRegions, id) || (!isNear && id !== activeZoneId)) {
+    if (!isNear && id !== activeZoneId) {
       const reg = distantRegions[id] || (distantRegions[id] = { tension: factors.warTension ?? 0.3 });
       const batchSlot = (tick + hashSeed(id)) % maxDistantBatches;
       if (batchSlot === 0) {
@@ -254,10 +306,5 @@ function runWorldTick(state, ctx = {}) {
   };
 }
 
-module.exports = {
-  TIME_BLOCKS,
-  computeCommodityPrice,
-  advanceClock,
-  runWorldTick,
-  worldTick: runWorldTick
-};
+export const worldTick = runWorldTick;
+export { TIME_BLOCKS };
