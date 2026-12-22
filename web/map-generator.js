@@ -1,5 +1,4 @@
 import { generateRandomMap } from "../core/maps/mapGenerator.js";
-import { encodeRgbaToPngBuffer } from "../core/maps/pngGenerator.js";
 
 const seedInput = document.getElementById("seedInput");
 const branchInput = document.getElementById("branchInput");
@@ -13,7 +12,7 @@ const metaOutput = document.getElementById("metaOutput");
 let lastBlob = null;
 let lastFilename = "chunk_1337.png";
 
-function renderCurrent() {
+async function renderCurrent() {
   const seed = Number(seedInput.value) || 1337;
   const branchId = String(branchInput.value || "main").trim() || "main";
   const preset = presetSelect.value || "city_16";
@@ -27,23 +26,28 @@ function renderCurrent() {
   imgData.data.set(map.rgba);
   ctx.putImageData(imgData, 0, 0);
 
-  const pngBytes = encodeRgbaToPngBuffer(map.width, map.height, map.rgba);
-  lastBlob = new Blob([pngBytes], { type: "image/png" });
+  // PNG nativo del navegador (sin node:zlib / Buffer).
+  const blob = await new Promise((resolve) => mapCanvas.toBlob(resolve, "image/png"));
+  lastBlob = blob;
   lastFilename = `${preset}_${branchId}_${seed}.png`;
 
-  const url = URL.createObjectURL(lastBlob);
+  const url = URL.createObjectURL(blob);
   pngPreview.onload = () => URL.revokeObjectURL(url);
   pngPreview.src = url;
 
-  metaOutput.textContent = JSON.stringify({
-    seed: map.seed,
-    branchId: map.branchId,
-    biome: map.biome,
-    dimensions: `${map.width}x${map.height}`,
-    spawn: map.spawn,
-    tilesCount: map.tiles.length,
-    environmentVars: map.environmentVars,
-  }, null, 2);
+  metaOutput.textContent = JSON.stringify(
+    {
+      seed: map.seed,
+      branchId: map.branchId,
+      biome: map.biome,
+      dimensions: `${map.width}x${map.height}`,
+      spawn: map.spawn,
+      tilesCount: map.tiles.length,
+      environmentVars: map.environmentVars
+    },
+    null,
+    2
+  );
 }
 
 btnGenerate.addEventListener("click", renderCurrent);
