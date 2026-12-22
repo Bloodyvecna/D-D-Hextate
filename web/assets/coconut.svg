@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <radialGradient id="cocoGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#f0e68c"/>
+      <stop offset="100%" stop-color="#d4a017"/>
+    </radialGradient>
+  </defs>
+  <!-- Coco -->
+  <ellipse cx="50" cy="45" rx="18" ry="22" fill="url(#cocoGrad)" stroke="#8b6508" stroke-width="2"/>
+  <!-- Detalles de la cáscara -->
+  <path d="M 35 30 Q 50 35 65 30" fill="none" stroke="#8b6508" stroke-width="2" stroke-linecap="round"/>
+  <path d="M 32 50 Q 50 55 68 50" fill="none" stroke="#8b6508" stroke-width="2" stroke-linecap="round"/>
+  <!-- Brillo -->
+  <ellipse cx="40" cy="35" rx="4" ry="6" fill="white" fill-opacity="0.4"/>
+</svg>
