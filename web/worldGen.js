@@ -1,15 +1,19 @@
-import { compilePngToChunks, loadCorePngPalette } from './core-browser.js';
+import { loadCorePngPalette, compilePngToChunks } from './core-browser.js';
+import { chunkFromTypeGrid, drawChunkToCanvas, serializeChunk } from './chunk-engine.js';
+import { generateAzgaarWorld } from './azgaar-world.js';
 
 export const BIOMES = [
   { id: 'llano_seco', label: 'Llano Seco', baseNoise: 1.0, lightBias: 0.85, wetness: 0.05 },
   { id: 'ruinas_carcer', label: 'Ruinas Industriales', baseNoise: 1.25, lightBias: 0.55, wetness: 0.25 },
-  { id: 'pantano_niebla', label: 'Pantano de Niebla', baseNoise: 1.45, lightBias: 0.35, wetness: 0.85 }
+  { id: 'pantano_niebla', label: 'Pantano de Niebla', baseNoise: 1.45, lightBias: 0.35, wetness: 0.85 },
+  { id: 'mazmorra', label: 'Mazmorra', baseNoise: 1.1, lightBias: 0.4, wetness: 0.1 },
+  { id: 'azgaar', label: 'Mundo (Azgaar)', baseNoise: 1.0, lightBias: 0.5, wetness: 0.5 },
 ];
 
 export const LOCATIONS = [
   { id: 'campamento', label: 'Campamento Perimetral', cx: 3, cy: 5, threat: 'Baja' },
   { id: 'callejon_eco', label: 'Callejón del Eco', cx: 8, cy: 8, threat: 'Media' },
-  { id: 'almacen_sur', label: 'Almacén Sur', cx: 12, cy: 11, threat: 'Alta' }
+  { id: 'almacen_sur', label: 'Almacén Sur', cx: 12, cy: 11, threat: 'Alta' },
 ];
 
 function mulberry32(seed) {
@@ -23,93 +27,69 @@ function mulberry32(seed) {
   };
 }
 
-function hexToRgb(hex) {
-  const clean = hex.replace('#', '');
-  return [
-    parseInt(clean.slice(0, 2), 16),
-    parseInt(clean.slice(2, 4), 16),
-    parseInt(clean.slice(4, 6), 16)
-  ];
-}
-
-export function generateWorldDraft({ seed, biomeId = 'llano_seco', branchId = 'world-draft', palette = loadCorePngPalette() }) {
-  const size = palette.chunkSize || 16;
+function generateClassicDraft({ seed, biomeId, branchId, palette, size = 16 }) {
   const rng = mulberry32(Number(seed) || 1337);
   const biome = BIOMES.find((b) => b.id === biomeId) || BIOMES[0];
-  const grid = Array.from({ length: size }, () => Array(size).fill('#C8C8C8'));
 
-  for (let i = 0; i < size; i++) {
-    grid[0][i] = '#1A1A1A';
-    grid[size - 1][i] = '#1A1A1A';
-    grid[i][0] = '#1A1A1A';
-    grid[i][size - 1] = '#1A1A1A';
+  // Grid de tipos de casilla (sistema de casillas unificado)
+  const typeGrid = Array.from({ length: size }, () => Array(size).fill('floor'));
+
+  // Bordes de muro
+  for (let i = 0; i < size; i += 1) {
+    typeGrid[0][i] = 'wall';
+    typeGrid[size - 1][i] = 'wall';
+    typeGrid[i][0] = 'wall';
+    typeGrid[i][size - 1] = 'wall';
   }
 
   // Puertas de acceso perimetrales
-  grid[0][Math.floor(size / 2)] = '#D97706';
-  grid[size - 1][Math.floor(size / 2)] = '#D97706';
+  typeGrid[0][Math.floor(size / 2)] = 'door';
+  typeGrid[size - 1][Math.floor(size / 2)] = 'door';
 
-  // Muros interiores y cobertura procedural por semilla
+  // Muros interiores procedurals por semilla
   const wallCount = 8 + Math.floor(rng() * 10);
-  for (let k = 0; k < wallCount; k++) {
+  for (let k = 0; k < wallCount; k += 1) {
     const x = 2 + Math.floor(rng() * (size - 4));
     const y = 2 + Math.floor(rng() * (size - 4));
-    grid[y][x] = '#1A1A1A';
+    typeGrid[y][x] = 'wall';
   }
 
-  for (let k = 0; k < 14; k++) {
+  // Cobertura y elementos procedurals
+  for (let k = 0; k < 14; k += 1) {
     const x = 1 + Math.floor(rng() * (size - 2));
     const y = 1 + Math.floor(rng() * (size - 2));
-    if (grid[y][x] !== '#C8C8C8') continue;
+    if (typeGrid[y][x] !== 'floor') continue;
     const roll = rng();
-    if (roll < 0.25) grid[y][x] = '#8B5A2B';
-    else if (roll < 0.5) grid[y][x] = '#6E6E6E';
-    else if (roll < 0.72 && biome.wetness > 0.2) grid[y][x] = '#2563EB';
-    else if (roll < 0.88) grid[y][x] = '#312E81';
-    else grid[y][x] = '#A855F7';
+    if (roll < 0.25) typeGrid[y][x] = 'cover';
+    else if (roll < 0.5) typeGrid[y][x] = 'cover';
+    else if (roll < 0.72 && biome.wetness > 0.2) typeGrid[y][x] = 'water';
+    else if (roll < 0.88) typeGrid[y][x] = 'shadow';
+    else typeGrid[y][x] = 'echo';
   }
 
   // Foco de luz y puntos de locación
   const spotX = 2 + Math.floor(rng() * (size - 4));
   const spotY = 2 + Math.floor(rng() * (size - 4));
-  grid[spotY][spotX] = '#FACC15';
+  typeGrid[spotY][spotX] = 'light';
 
   const locations = LOCATIONS.map((loc, idx) => {
     const lx = Math.min(size - 2, Math.max(1, (loc.cx + Math.floor((rng() - 0.5) * 4))));
     const ly = Math.min(size - 2, Math.max(1, (loc.cy + Math.floor((rng() - 0.5) * 4))));
-    if (idx === 0) grid[ly][lx] = '#22C55E';
+    if (idx === 0) typeGrid[ly][lx] = 'spawn';
     return {
       ...loc,
       x: lx,
       y: ly,
-      factionControl: rng() > 0.5 ? 'Carroñeros' : 'Milicia'
+      factionControl: rng() > 0.5 ? 'Carroñeros' : 'Milicia',
     };
   });
 
-  const rgba = new Uint8Array(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const [r, g, b] = hexToRgb(grid[y][x]);
-      const i = (y * size + x) * 4;
-      rgba[i] = r;
-      rgba[i + 1] = g;
-      rgba[i + 2] = b;
-      rgba[i + 3] = 255;
-    }
-  }
+  const chunk = chunkFromTypeGrid(`chunk_0_0`, 0, 0, typeGrid);
 
-  const compiled = compilePngToChunks({ width: size, height: size, rgba }, {
-    palette,
-    tick: 0,
-    seed: Number(seed) || 1337,
-    branchId
-  });
-
-  const chunk = compiled.chunks[0];
   let walkableCount = 0;
   let coverCount = 0;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
       if (chunk.collisionGrid[y][x] === 0) walkableCount += 1;
       if (chunk.coverGrid[y][x] > 0) coverCount += 1;
     }
@@ -120,26 +100,51 @@ export function generateWorldDraft({ seed, biomeId = 'llano_seco', branchId = 'w
     rerollCount: 0,
     biome,
     branchId,
-    grid,
+    grid: typeGrid,
     chunk,
     locations,
-    warnings: compiled.coreWarnings,
+    warnings: [],
     stats: {
       walkablePct: Math.round((walkableCount / (size * size)) * 100),
       coverTiles: coverCount,
-      obstacles: chunk.obstacles.length
-    }
+      obstacles: chunk.obstacles.length,
+    },
+    type: 'classic'
   };
+}
+
+export function generateWorldDraft({ seed, biomeId = 'llano_seco', branchId = 'world-draft', palette = loadCorePngPalette(), size = 16 }) {
+  if (biomeId === 'azgaar') {
+    const azgaar = generateAzgaarWorld({ seed, branchId, width: size, height: size });
+    return {
+      seed: azgaar.seed,
+      rerollCount: 0,
+      biome: { id: 'azgaar', label: 'Mundo (Azgaar)', baseNoise: 1.0, lightBias: 0.5, wetness: 0.5 },
+      branchId: azgaar.branchId,
+      grid: azgaar.grid,
+      chunk: chunkFromTypeGrid(`chunk_0_0`, 0, 0, azgaar.grid),
+      locations: azgaar.locations,
+      warnings: azgaar.warnings,
+      stats: azgaar.stats,
+      type: 'azgaar',
+      provinces: azgaar.provinces,
+      burgs: azgaar.burgs,
+    };
+  }
+  return generateClassicDraft({ seed, biomeId, branchId, palette, size });
 }
 
 export function rerollWorldDraft(currentDraft, palette = loadCorePngPalette()) {
   const nextSeed = ((Number(currentDraft.seed) * 1664525 + 1013904223) >>> 0) % 999999 + 1;
   const nextDraft = generateWorldDraft({
     seed: nextSeed,
-    biomeId: currentDraft.biome.id,
+    biomeId: currentDraft.biome?.id || 'llano_seco',
     branchId: `world-reroll-${nextSeed}`,
-    palette
+    palette,
+    size: currentDraft.chunk?.size || 16,
   });
   nextDraft.rerollCount = (currentDraft.rerollCount || 0) + 1;
   return nextDraft;
 }
+
+export { serializeChunk };
