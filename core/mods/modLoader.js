@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-function loadModPacks(modsDir = "mods", schemaVersion = 1) {
+function loadModPacks(modsDir = __dirname, schemaVersion = 1) {
   const resolvedDir = path.resolve(modsDir);
   if (!fs.existsSync(resolvedDir)) {
     return { packs: [], warnings: [`Mods directory not found: ${modsDir}`] };

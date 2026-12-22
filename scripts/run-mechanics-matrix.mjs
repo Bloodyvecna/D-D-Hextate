@@ -75,7 +75,7 @@ if (!Number.isSafeInteger(ticks) || ticks < 1) {
 const economyTable = JSON.parse(
   fs.readFileSync(path.join(projectRoot, "data/economy_chunks.json"), "utf8"),
 );
-const modLoadResult = loadModPacks(path.join(projectRoot, "mods"), 1);
+const modLoadResult = loadModPacks(path.join(projectRoot, "core/mods"), 1);
 const moduleStatus = {
   core: { ok: typeof createGameCore === "function" },
   stateSchema: { ok: typeof createInitialState === "function" && typeof createEnemyEntity === "function" },
@@ -822,7 +822,7 @@ const summary2 = {
   workflowRunId: digest.workflowRunId,
   configuration: digest.configuration,
   modules: moduleStatus,
-  modDirs: fs.existsSync(path.join(projectRoot, "mods")) ? ["mods"] : [],
+  modDirs: fs.existsSync(path.join(projectRoot, "core/mods")) ? ["core/mods"] : [],
   modPacks: modLoadResult.packs.map(({ sourcePath, ...pack }) => pack),
   modWarnings: modLoadResult.warnings,
   economyChunksLoaded: economyTable.chunks.length,

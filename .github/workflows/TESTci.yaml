@@ -109,12 +109,12 @@ jobs:
           };
 
           const economyFile = readJsonIfExists('data/economy_chunks.json', { schemaVersion: 1, chunks: [] });
-          const modDirs = ['mods', 'data'].filter((d) => fs.existsSync(d));
+          const modDirs = ['core/mods', 'data'].filter((d) => fs.existsSync(d));
 
           let modPacks = [];
           let modWarnings = [];
           if (loaded.modLoader.ok && typeof loaded.modLoader.mod.loadModPacks === 'function') {
-            const res = loaded.modLoader.mod.loadModPacks('mods', 1);
+            const res = loaded.modLoader.mod.loadModPacks('core/mods', 1);
             modPacks = res.packs || [];
             modWarnings = res.warnings || [];
           }

@@ -6,7 +6,7 @@ on:
     paths:
       - "core/**"
       - "data/**"
-      - "mods/**"
+      - "core/mods/**"
       - "scripts/run-mechanics-matrix.mjs"
       - "scripts/validate-sandbox-artifacts.mjs"
       - ".github/workflows/sandbox-matrix.yml"
@@ -14,7 +14,7 @@ on:
     paths:
       - "core/**"
       - "data/**"
-      - "mods/**"
+      - "core/mods/**"
       - "scripts/run-mechanics-matrix.mjs"
       - "scripts/validate-sandbox-artifacts.mjs"
       - ".github/workflows/sandbox-matrix.yml"
