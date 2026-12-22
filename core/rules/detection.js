@@ -118,6 +118,12 @@ export function evaluateZoneDetection(state, options = {}) {
     sightRange = 10,
     hearingRange = 8,
   } = options;
+  const environmentVars = nextState.activeZone?.environmentVars || {};
+  const rawEnvironmentNoise = Number(environmentVars.noiseMultiplier ?? 1);
+  const environmentNoise = Number.isFinite(rawEnvironmentNoise)
+    ? clamp(rawEnvironmentNoise, 0, 4)
+    : 1;
+  const effectiveNoiseLevel = Math.max(0, Number(noiseLevel) || 0) * environmentNoise;
 
   const player = nextState.player;
   const activeZone = nextState.activeZone;
@@ -161,10 +167,10 @@ export function evaluateZoneDetection(state, options = {}) {
       delta -= 6;
     }
 
-    const effectiveHearing = hearingRange + Math.max(0, noiseLevel) * 1.5;
-    if (dist <= effectiveHearing && noiseLevel > 0) {
+    const effectiveHearing = hearingRange + effectiveNoiseLevel * 1.5;
+    if (dist <= effectiveHearing && effectiveNoiseLevel > 0) {
       const noiseFactor = clamp(1 - dist / Math.max(1, effectiveHearing), 0.15, 1);
-      delta += (15 + noiseLevel * 6) * noiseFactor;
+      delta += (15 + effectiveNoiseLevel * 6) * noiseFactor;
     }
 
     const nextMeter = clamp(Math.round(prevMeter + delta), 0, 100);
@@ -175,7 +181,7 @@ export function evaluateZoneDetection(state, options = {}) {
       meter: nextMeter,
       hasLineOfSight: los,
       lastKnownPlayerPos:
-        los || (noiseLevel > 0 && dist <= effectiveHearing)
+        los || (effectiveNoiseLevel > 0 && dist <= effectiveHearing)
           ? { x: player.position.x, y: player.position.y }
           : enemy.awareness?.lastKnownPlayerPos ?? null,
     };

@@ -41,7 +41,10 @@ const { runWorldTick, computeCommodityPrice, advanceClock } =
 const { loadModPacks } = require("../core/mods/modLoader.js");
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const outputDir = path.join(projectRoot, "artifacts/mechanics-matrix");
+const outputDir = path.resolve(
+  projectRoot,
+  process.env.MATRIX_ARTIFACT_DIR || "artifacts/mechanics-matrix",
+);
 fs.mkdirSync(outputDir, { recursive: true });
 for (const name of ["digest.json", "digest.md", "events.ndjson", "summary_2.json", "items_audit.json", "contracts_audit.json"]) {
   fs.rmSync(path.join(outputDir, name), { force: true });

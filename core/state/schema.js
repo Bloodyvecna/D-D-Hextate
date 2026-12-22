@@ -118,6 +118,7 @@ export function createInitialState(config = {}) {
           ? [...zoneCfg.grid.interactiveProps]
           : [],
       },
+      environmentVars: zoneCfg.environmentVars ? { ...zoneCfg.environmentVars } : {},
       enemies: Array.isArray(zoneCfg.enemies)
         ? zoneCfg.enemies.map(createEnemyEntity)
         : [],

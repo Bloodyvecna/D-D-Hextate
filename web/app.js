@@ -45,6 +45,7 @@ async function boot() {
     { runWorldTick },
     { createRng },
     { createAutoTestLogger, runAutoTests },
+    { applyChunkPngAddon, moveChunkPlayer },
   ] = await Promise.all([
     import("../core/index.js"),
     import("../core/state/schema.js"),
@@ -55,6 +56,7 @@ async function boot() {
     import("../core/engine/worldTick.js"),
     import("../core/dice/rng.js"),
     import("../core/engine/autotest_logger.js"),
+    import("../core/maps/dndChunk.js"),
   ]);
 
   let selectedCell = null;
@@ -68,8 +70,8 @@ async function boot() {
     maxEntries: 2000,
   });
 
-  function createCampamentoChunk(seed = 777) {
-    return createInitialState({
+  function createCampamentoChunk(seed = 777, pngAddon = null) {
+    const state = createInitialState({
       seed,
       phase: "exploration",
       worldClock: { day: 1, timeBlock: "dusk", weather: "clear" },
@@ -148,6 +150,7 @@ async function boot() {
         camino_llano: { tension: 2, eventChance: 0.4, cooldownDuration: 4, dischargeStep: 2.5, minTension: 1 },
       },
     });
+    return pngAddon ? applyChunkPngAddon(state, pngAddon) : state;
   }
 
   function createResolver() {
@@ -159,26 +162,40 @@ async function boot() {
       const access = evaluateInsanityAccess(nextState.player);
 
       if (action?.type === "move_to") {
-        const toX = Math.max(0, Math.min(15, Number(action.x) || 0));
-        const toY = Math.max(0, Math.min(15, Number(action.y) || 0));
-        const blocked = (nextState.activeZone.grid.obstacles || []).some((o) => o.x === toX && o.y === toY);
-        if (blocked) {
+        const toX = Math.trunc(Number(action.x));
+        const toY = Math.trunc(Number(action.y));
+        const moveResult = moveChunkPlayer(nextState, { x: toX, y: toY }, {
+          stealth: action.stealth,
+          noisePenalty: access.rollModifiers.stealthNoisePenalty,
+        });
+        if (!moveResult.success) {
+          logger.record({
+            turn: t,
+            branchId: b,
+            tag: "movement",
+            level: moveResult.warning.level,
+            message: moveResult.warning.code,
+            payload: moveResult.warning,
+          });
           return {
-            nextState,
-            mechanicResult: { actionType: "move_to", success: false, noiseLevel: 0 },
+            nextState: moveResult.nextState,
+            mechanicResult: {
+              actionType: "move_to",
+              success: false,
+              noiseLevel: 0,
+              warning: moveResult.warning,
+            },
             advanceWorld: false,
             fallbackNarration: `[T${t}][${b}] Bloqueado en (${toX}, ${toY}).`,
           };
         }
-        nextState.player.position.x = toX;
-        nextState.player.position.y = toY;
-        nextState.player.stealthState = action.stealth ? "hidden" : "exposed";
+        const movedState = moveResult.nextState;
         return {
-          nextState,
+          nextState: movedState,
           mechanicResult: {
             actionType: "move_to",
             success: true,
-            noiseLevel: (action.stealth ? 1 : 3) + access.rollModifiers.stealthNoisePenalty,
+            noiseLevel: moveResult.noiseLevel,
             evaluateDetection: true,
           },
           advanceWorld: false,
@@ -254,7 +271,7 @@ async function boot() {
 
   let core = createGameCore({
     seed: 777,
-    initialState: createCampamentoChunk(777),
+    initialState: createCampamentoChunk(777, globalThis.DND_CHUNK_PNG_ADDON ?? null),
     resolverFn: createResolver(),
     worldTickFn: runWorldTick,
   });

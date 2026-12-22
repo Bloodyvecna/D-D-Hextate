@@ -9,12 +9,16 @@ import * as sanityDisgust from "../core/rules/sanity_disgust.js";
 const require = createRequire(import.meta.url);
 const { loadModPacks } = require("../core/mods/modLoader.js");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const artifactDir = path.join(root, "artifacts/mechanics-matrix");
+const artifactDir = path.resolve(
+  root,
+  process.env.MATRIX_ARTIFACT_DIR || "artifacts/mechanics-matrix",
+);
 const readJson = (name) => JSON.parse(fs.readFileSync(path.join(artifactDir, name), "utf8"));
 const summary = readJson("summary_2.json");
 const items = readJson("items_audit.json");
 const contracts = readJson("contracts_audit.json");
 const digest = readJson("digest.json");
+const chunkPngReport = readJson("chunk-png-report.json");
 
 const rows = summary.runs.map((run) => ({
   runId: run.runId,
@@ -51,6 +55,20 @@ for (const row of rows) {
 }
 
 assert.ok(summary.runs.length > 0, "summary_2.json must contain simulation runs");
+assert.equal(chunkPngReport.schemaVersion, 1, "chunk PNG test report schema is invalid");
+assert.equal(chunkPngReport.passed, true, "chunk PNG tests failed");
+assert.deepEqual(chunkPngReport.seeds, [1337, 4242, 9001],
+  "chunk PNG tests must cover the required deterministic seeds");
+for (const check of [
+  "png_city_16x16",
+  "move_blocked_warn",
+  "wall_line_of_sight",
+  "environment_perception_noise",
+  "deterministic_seed",
+  "input_immutability",
+]) {
+  assert.ok(chunkPngReport.checks.includes(check), `chunk PNG test report is missing ${check}`);
+}
 assert.equal(summary.invariants.failedChecks, 0, "mechanics or node assertions failed");
 assert.deepEqual(summary.invariants.moduleFailures, [], "required module failure detected");
 assert.deepEqual(summary.invariants.crossRunFailures, [], "scenario variation assertion failed");

@@ -165,11 +165,20 @@ export function computePerceptionScore(enemy, state, noiseLevel = 0, profile = A
     (weather === "fog" || weather === "storm" ? 0.72 : 1.0);
 
   const stealthPenalty = state?.player?.stealthState === "hidden" ? 0.65 : 1.0;
+  const environmentVars = state?.activeZone?.environmentVars || {};
+  const rawPerceptionMultiplier = Number(environmentVars.perceptionMultiplier ?? 1);
+  const rawNoiseMultiplier = Number(environmentVars.noiseMultiplier ?? 1);
+  const perceptionMultiplier = Number.isFinite(rawPerceptionMultiplier)
+    ? clamp(rawPerceptionMultiplier, 0, 4)
+    : 1;
+  const noiseMultiplier = Number.isFinite(rawNoiseMultiplier)
+    ? clamp(rawNoiseMultiplier, 0, 4)
+    : 1;
   const distFactor = cone.inRange ? clamp(1 - cone.dist / Math.max(1, Number(enemy?.vision?.range) || 8), 0.1, 1) : 0;
 
-  const visionScore = cone.multiplier * distFactor * lightMod * stealthPenalty * profile.visionWeight * 20;
+  const visionScore = cone.multiplier * distFactor * lightMod * stealthPenalty * profile.visionWeight * 20 * perceptionMultiplier;
   const noiseDistFactor = clamp(1 - cone.dist / 14, 0, 1);
-  const noiseScore = Math.max(0, Number(noiseLevel) || 0) * noiseDistFactor * profile.noiseWeight * 2.2;
+  const noiseScore = Math.max(0, Number(noiseLevel) || 0) * noiseDistFactor * profile.noiseWeight * 2.2 * perceptionMultiplier * noiseMultiplier;
 
   const conditions = Array.isArray(enemy?.conditions) ? enemy.conditions : [];
   const conditionMod = conditions.includes("aterrorizado") ? 0.25 : conditions.includes("nauseas_vomito") ? 0.5 : 1.0;

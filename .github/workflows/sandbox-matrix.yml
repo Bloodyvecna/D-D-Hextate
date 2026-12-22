@@ -7,6 +7,10 @@ on:
       - "core/**"
       - "data/**"
       - "core/mods/**"
+      - "web/**"
+      - "test-chunk-png.js"
+      - "test-core.js"
+      - "test-probability-table.js"
       - "scripts/run-mechanics-matrix.mjs"
       - "scripts/validate-sandbox-artifacts.mjs"
       - ".github/workflows/sandbox-matrix.yml"
@@ -15,6 +19,10 @@ on:
       - "core/**"
       - "data/**"
       - "core/mods/**"
+      - "web/**"
+      - "test-chunk-png.js"
+      - "test-core.js"
+      - "test-probability-table.js"
       - "scripts/run-mechanics-matrix.mjs"
       - "scripts/validate-sandbox-artifacts.mjs"
       - ".github/workflows/sandbox-matrix.yml"
@@ -42,6 +50,8 @@ jobs:
   mechanics-and-nodes:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      MATRIX_ARTIFACT_DIR: artifacts/mechanics-matrix/${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -50,6 +60,16 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Test D&D chunk PNG add-on
+        env:
+          CHUNK_PNG_REPORT: ${{ env.MATRIX_ARTIFACT_DIR }}/chunk-png-report.json
+        run: node test-chunk-png.js
+
+      - name: Test core mechanics
+        run: |
+          node test-core.js
+          node test-probability-table.js
 
       - name: Run mechanics, AI, economy, and node coverage matrix
         env:
@@ -67,6 +87,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mechanics-nodes-digest-${{ github.workflow }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/mechanics-matrix/
+          path: ${{ env.MATRIX_ARTIFACT_DIR }}/
           if-no-files-found: error
           retention-days: 30
