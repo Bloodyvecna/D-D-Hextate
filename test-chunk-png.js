@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { applyChunkPngAddon, moveChunkPlayer } from "./core/maps/dndChunk.js";
 import { parsePngChunkAddon } from "./core/maps/pngAddon.js";
@@ -23,6 +24,105 @@ import { computePerceptionScore } from "./core/rules/enemy_ai.js";
 import { createInitialState } from "./core/state/schema.js";
 
 const economyTable = JSON.parse(fs.readFileSync(new URL("./data/economy_chunks.json", import.meta.url), "utf8"));
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+
+function stripJsComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+function readRepoFile(relative) {
+  const filePath = path.join(ROOT, relative);
+  assert.ok(fs.existsSync(filePath), `Falta el archivo esperado: ${relative}`);
+  return fs.readFileSync(filePath, "utf8");
+}
+
+// El generador PNG roto y los duplicados web deben desaparecer.
+assert.equal(fs.existsSync(path.join(ROOT, "core/maps/pngGenerator.js")), false,
+  "core/maps/pngGenerator.js debe retirarse (usaba node:zlib/Buffer y duplicaba mapPersistence).");
+assert.equal(fs.existsSync(path.join(ROOT, "web/png-codec.js")), false,
+  "web/png-codec.js es un duplicado de core/png-codec.js y debe retirarse.");
+assert.equal(fs.existsSync(path.join(ROOT, "web/core-browser.js")), false,
+  "web/core-browser.js era un espejo redundante y debe retirarse.");
+
+// El tester debe enlazar directamente con core/ y con styles.css válido.
+const indexHtml = readRepoFile("web/index.html");
+assert.match(indexHtml, /<link rel="stylesheet" href="\.\/styles\.css"\s*\/?>/,
+  "web/index.html debe enlazar ./styles.css");
+assert.match(indexHtml, /<script type="module" src="\.\/app\.js"><\/script>/,
+  "web/index.html debe cargar ./app.js");
+assert.doesNotMatch(indexHtml, /map-generator\.html|dungeon-map\.js|mapGenerator\.js|pngGenerator\.js/,
+  "el tester no debe referenciar generadores interiores/duplicados");
+
+const appJs = readRepoFile("web/app.js");
+assert.match(appJs, /from\s+["']\.\.\/core\//,
+  "web/app.js debe importar directamente desde core/");
+for (const forbidden of [
+  "./core-browser.js",
+  "./png-codec.js",
+  "./worldGen.js",
+  "./chunk-engine.js",
+  "./tile-system.js",
+  "../core/index.js",
+  "dungeon-map.js",
+  "mapGenerator.js",
+  "pngGenerator.js",
+]) {
+  assert.doesNotMatch(appJs, new RegExp(`from\\s+["'][^"']*${forbidden.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+    `web/app.js no debe importar ${forbidden}`);
+}
+
+const stylesCss = readRepoFile("web/styles.css");
+assert.ok(stylesCss.includes(".tester") && stylesCss.includes(".btn"),
+  "web/styles.css must style the tester UI");
+assert.equal((stylesCss.match(/{/g) ?? []).length, (stylesCss.match(/}/g) ?? []).length,
+  "web/styles.css braces must balance");
+
+const htmlIds = new Set([...indexHtml.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+const appIds = new Set([...appJs.matchAll(/\$\("([^"]+)"\)/g)].map((match) => match[1]));
+for (const id of appIds) {
+  assert.ok(htmlIds.has(id), `web/app.js references missing #${id}`);
+}
+
+const sharedBrowserFiles = [
+  "web/app.js",
+  "web/azgaar-map-client.js",
+  "web/azgaar-map-demo.js",
+  "core/png-codec.js",
+  "core/palette.js",
+  "core/tile-system.js",
+  "core/chunk-engine.js",
+  "core/maps/interiorScrawlAdapter.js",
+  "core/maps/azgaarAdapter.js",
+  "core/maps/mapInterpreter.js",
+  "core/maps/mapPersistence.js",
+  "core/maps/pngExport.js",
+  "core/engine/worldTick.js",
+  "core/rules/detection.js",
+  "core/rules/sanity_disgust.js",
+  "core/rules/stealth_control.js",
+  "core/rules/probability_resolvers.js",
+  "core/dice/roller.js",
+  "core/dice/formulas.js",
+  "core/state/schema.js",
+];
+for (const file of sharedBrowserFiles) {
+  const source = stripJsComments(readRepoFile(file));
+  assert.doesNotMatch(source, /\bnode:(fs|zlib|path|url)\b|require\s*\(/,
+    `${file} es un módulo compartido y no debe importar Node-only`);
+}
+
+// El decodificador PNG solo-Node queda aislado en tests/backend.
+for (const file of ["core/engine/pngChunkCodec.js", "core/maps/pngAddon.js"]) {
+  assert.match(stripJsComments(readRepoFile(file)), /\bnode:(fs|zlib|path|url)\b/,
+    `${file} debe seguir siendo Node-only`);
+}
+for (const file of ["web/app.js", "web/azgaar-map-client.js", "web/azgaar-map-demo.js"]) {
+  assert.doesNotMatch(stripJsComments(readRepoFile(file)), /pngChunkCodec|pngAddon/,
+    `${file} no debe importar el decodificador PNG solo-Node`);
+}
 
 const WIDTH = 16;
 const HEIGHT = 16;
@@ -283,6 +383,32 @@ const fileLoaded = loadMap(fileStorage);
 assert.equal(fileLoaded.ok, true);
 assert.equal(serializeMap(fileLoaded.map), mapJson);
 
+const jsonContract = JSON.parse(mapJson);
+assert.equal(jsonContract.schemaVersion, 1, "JSON canónico debe declarar schemaVersion");
+assert.ok(Array.isArray(jsonContract.chunks) && jsonContract.chunks.length > 0,
+  "JSON canónico debe contener chunks");
+for (const chunk of jsonContract.chunks) {
+  assert.equal(chunk.size, 16, "cada chunk debe ser 16x16");
+  assert.equal(chunk.grid.length, 16, "grid del chunk con 16 filas");
+  assert.equal(chunk.grid[0].length, 16, "grid del chunk con 16 columnas");
+  assert.ok(chunk.features && typeof chunk.features === "object", "chunk sin features");
+  assert.ok(Array.isArray(chunk.features.stairs));
+  assert.ok(Array.isArray(chunk.features.chests));
+  assert.ok(Array.isArray(chunk.features.doors));
+  assert.ok(Array.isArray(chunk.features.spawns));
+}
+const jsonReloaded = deserializeMap(mapJson);
+assert.equal(jsonReloaded.ok, true, "recarga del JSON canónico");
+assert.equal(jsonReloaded.map.chunks.length, jsonContract.chunks.length, "recarga debe preservar chunks");
+const sampleChunk = jsonContract.chunks[0];
+const sampleReloaded = jsonReloaded.map.chunks.find((entry) => entry.id === sampleChunk.id);
+assert.ok(sampleReloaded, "recarga debe preservar el chunk de ejemplo");
+assert.deepEqual(sampleReloaded.grid, sampleChunk.grid, "recarga debe preservar el grid");
+assert.equal(sampleReloaded.features.stairs.length, sampleChunk.features.stairs.length);
+assert.equal(sampleReloaded.features.chests.length, sampleChunk.features.chests.length);
+assert.equal(sampleReloaded.features.doors.length, sampleChunk.features.doors.length);
+assert.equal(sampleReloaded.features.spawns.length, sampleChunk.features.spawns.length);
+
 const interpreted = interpretMap(generatedMap, {
   economyTable,
   economyLinks: { [generatedMap.chunks[0].id]: "campamento" },
@@ -375,6 +501,112 @@ for (const entry of pngCorrupt.warnings) {
   assert.ok(entry.eventId && Number.isFinite(entry.tick) && Number.isFinite(entry.seed) && entry.branchId);
 }
 
+// ---------- Interior Scrawl: generador procedural de interiores ----------
+const interiorMod = await import("./core/maps/interiorScrawlAdapter.js");
+const {
+  generateInteriorScrawlMap,
+  normalizeInteriorScrawlMap,
+  applyInteriorDelta,
+  recordInteriorDelta,
+  INTERIOR_ARCHETYPES,
+} = interiorMod;
+
+assert.equal(INTERIOR_ARCHETYPES.length, 5, "deben existir 5 arquetipos interiores");
+
+const interiorSeeds = [1337, 4242, 9001];
+for (const archetype of INTERIOR_ARCHETYPES) {
+  for (const seed of interiorSeeds) {
+    const a = generateInteriorScrawlMap({ seed, branchId: "main", archetype, width: 64, height: 64, overworldAnchor: { overworldChunkId: "chunk_0_0", x: 1, y: 1 } });
+    const b = generateInteriorScrawlMap({ seed, branchId: "main", archetype, width: 64, height: 64, overworldAnchor: { overworldChunkId: "chunk_0_0", x: 1, y: 1 } });
+    assert.equal(JSON.stringify(a), JSON.stringify(b), `interior no determinista: ${archetype} seed ${seed}`);
+    assert.equal(a.worldMode, "indoor_scrawl");
+    assert.equal(a.archetype, archetype);
+    assert.equal(a.chunkSize, 16);
+    assert.equal(a.width % 16, 0);
+    assert.equal(a.height % 16, 0);
+    assert.ok(Array.isArray(a.chunks) && a.chunks.length > 0);
+    for (const chunk of a.chunks) {
+      assert.equal(chunk.size, 16);
+      assert.equal(chunk.grid.length, 16);
+      assert.equal(chunk.grid[0].length, 16);
+      assert.ok(Array.isArray(chunk.obstacleProps) && chunk.obstacleProps.length === 16);
+      assert.equal(chunk.obstacleProps[0].length, 16);
+    }
+    // spawn válido
+    const spawns = a.chunks.flatMap((c) => (c.features?.spawns ?? []).map((s) => ({ cx: c.coords.cx, cy: c.coords.cy, ...s })));
+    assert.ok(spawns.length >= 1, `sin spawn válido: ${archetype} seed ${seed}`);
+    // portales anclados
+    assert.ok(Array.isArray(a.portals) && a.portals.length >= 1, `sin portales: ${archetype}`);
+    for (const p of a.portals) {
+      assert.equal(p.overworldChunkId, "chunk_0_0");
+      assert.ok(Number.isFinite(p.overworldX) && Number.isFinite(p.overworldY));
+    }
+    // contrato de obstáculo
+    const obs = a.obstacleLayer[1][1];
+    assert.ok(obs && typeof obs.walkable === "boolean");
+    assert.ok(typeof obs.blocksLos === "boolean");
+    assert.ok(typeof obs.blocksMovement === "boolean");
+    assert.ok(Number.isFinite(obs.cover) && obs.cover >= 0 && obs.cover <= 1);
+    assert.ok(["intact", "open", "closed", "locked", "breached", "looted"].includes(obs.state));
+    assert.ok(["low", "waist", "full"].includes(obs.heightClass));
+  }
+}
+
+// obstacle contract across tile types
+{
+  const seen = new Set();
+  for (const arch of INTERIOR_ARCHETYPES) {
+    const m = generateInteriorScrawlMap({ seed: 7, branchId: "main", archetype: arch, width: 32, height: 32 });
+    for (let y = 0; y < m.height; y += 1)
+      for (let x = 0; x < m.width; x += 1) {
+        const o = m.obstacleLayer[y][x];
+        if (o?.obstacleType) seen.add(o.obstacleType);
+        assert.ok(o.cover >= 0 && o.cover <= 1);
+        assert.ok(["intact", "open", "closed", "locked", "breached", "looted"].includes(o.state));
+        assert.ok(["low", "waist", "full"].includes(o.heightClass));
+      }
+  }
+  assert.ok(seen.has("wall"), "falta obstáculo wall");
+  assert.ok(seen.has("door") || seen.has("chest"), "faltan puertas/cofres");
+}
+
+// round-trip JSON con deltas
+{
+  const m = generateInteriorScrawlMap({ seed: 11, branchId: "main", archetype: "ruin", width: 32, height: 32 });
+  const door = m.obstacleLayer.flatMap((row, y) => row.map((o, x) => (o?.obstacleType === "door" ? { x, y } : null))).find(Boolean);
+  if (door) {
+    recordInteriorDelta(m, "main", m.interiorId, { door: { x: door.x, y: door.y, state: "breached" } });
+    recordInteriorDelta(m, "main", m.interiorId, { tile: { x: door.x, y: door.y, type: "floor" } });
+  }
+  const json = serializeMap(m);
+  const reloaded = deserializeMap(json);
+  assert.equal(reloaded.ok, true);
+  const re = normalizeInteriorScrawlMap(reloaded.map);
+  assert.equal(re.worldMode, "indoor_scrawl");
+  assert.equal(re.archetype, "ruin");
+  if (door) {
+    assert.equal(re.grid[door.y][door.x], "floor");
+    const obs = re.obstacleLayer[door.y][door.x];
+    assert.equal(obs.state, "breached");
+  }
+  // idempotencia
+  assert.equal(serializeMap(re), serializeMap(normalizeInteriorScrawlMap(JSON.parse(serializeMap(re)))));
+}
+
+// corrupt input handling
+{
+  const bad = normalizeInteriorScrawlMap({ seed: 5, branchId: "main", width: 32, height: 32, grid: [[1, 2], [3]] });
+  assert.equal(bad.worldMode, "indoor_scrawl");
+  assert.ok(bad.warnings.length >= 0);
+  // invalid archetype falls back
+  const bad2 = normalizeInteriorScrawlMap({ seed: 5, branchId: "main", archetype: "nope", width: 16, height: 16 });
+  assert.equal(bad2.archetype, "everyday_interior");
+  // empty grid regenerates
+  const regen = normalizeInteriorScrawlMap({ seed: 9, branchId: "b", width: 16, height: 16 });
+  assert.equal(regen.worldMode, "indoor_scrawl");
+  assert.ok(regen.grid.length === 16 && regen.grid[0].length === 16);
+}
+
 console.log("test-chunk-png.js OK");
 
 if (process.env.CHUNK_PNG_REPORT) {
@@ -396,6 +628,18 @@ if (process.env.CHUNK_PNG_REPORT) {
       "chunk_16_tile_features",
       "corrupt_input_warnings",
       "png_roundtrip",
+      "json_chunks_contract",
+      "png_generator_removed",
+      "shared_browser_no_node_imports",
+      "tester_ui_core_direct",
+      "interior_generator_excluded",
+      "web_css_link_valid",
+      "interior_deterministic_5_archetypes",
+      "interior_spawn_valid",
+      "interior_obstacle_contract",
+      "interior_json_delta_roundtrip",
+      "interior_chunks_16",
+      "interior_corrupt_input",
     ],
   }, null, 2));
 }

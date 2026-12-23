@@ -394,15 +394,26 @@ export function tileFacts(chunk, x, y) {
   const type = getTile(chunk, x, y);
   if (!type) return null;
   const def = tileDef(type);
+  const obstacle = chunk.obstacleProps?.[y]?.[x] ?? null;
   return {
     x,
     y,
     type,
     id: def.id,
-    walkable: isWalkable(chunk, x, y),
-    blocksLos: blocksLos(chunk, x, y),
-    cover: def.cover ?? 0,
+    walkable: obstacle?.walkable ?? isWalkable(chunk, x, y),
+    blocksLos: obstacle?.blocksLos ?? blocksLos(chunk, x, y),
+    blocksMovement: obstacle?.blocksMovement ?? !def.walkable,
+    cover: obstacle?.cover ?? def.cover ?? 0,
+    obstacleType: obstacle?.obstacleType ?? def.obstacle ?? null,
+    destructible: obstacle?.destructible ?? false,
+    hp: obstacle?.hp ?? null,
+    maxHp: obstacle?.maxHp ?? null,
+    lootOrDebrisOnBreak: obstacle?.lootOrDebrisOnBreak ?? null,
+    vaultableOrClimbable: obstacle?.vaultableOrClimbable ?? false,
+    heightClass: obstacle?.heightClass ?? "low",
+    state: obstacle?.state ?? "intact",
     environment: def.environment ?? null,
+    environmentOverrides: obstacle?.environmentOverrides ?? null,
   };
 }
 
