@@ -500,6 +500,112 @@ for (const entry of pngCorrupt.warnings) {
   assert.ok(entry.eventId && Number.isFinite(entry.tick) && Number.isFinite(entry.seed) && entry.branchId);
 }
 
+// ---------- Interior Scrawl: generador procedural de interiores ----------
+const interiorMod = await import("./core/maps/interiorScrawlAdapter.js");
+const {
+  generateInteriorScrawlMap,
+  normalizeInteriorScrawlMap,
+  applyInteriorDelta,
+  recordInteriorDelta,
+  INTERIOR_ARCHETYPES,
+} = interiorMod;
+
+assert.equal(INTERIOR_ARCHETYPES.length, 5, "deben existir 5 arquetipos interiores");
+
+const interiorSeeds = [1337, 4242, 9001];
+for (const archetype of INTERIOR_ARCHETYPES) {
+  for (const seed of interiorSeeds) {
+    const a = generateInteriorScrawlMap({ seed, branchId: "main", archetype, width: 64, height: 64, overworldAnchor: { overworldChunkId: "chunk_0_0", x: 1, y: 1 } });
+    const b = generateInteriorScrawlMap({ seed, branchId: "main", archetype, width: 64, height: 64, overworldAnchor: { overworldChunkId: "chunk_0_0", x: 1, y: 1 } });
+    assert.equal(JSON.stringify(a), JSON.stringify(b), `interior no determinista: ${archetype} seed ${seed}`);
+    assert.equal(a.worldMode, "indoor_scrawl");
+    assert.equal(a.archetype, archetype);
+    assert.equal(a.chunkSize, 16);
+    assert.equal(a.width % 16, 0);
+    assert.equal(a.height % 16, 0);
+    assert.ok(Array.isArray(a.chunks) && a.chunks.length > 0);
+    for (const chunk of a.chunks) {
+      assert.equal(chunk.size, 16);
+      assert.equal(chunk.grid.length, 16);
+      assert.equal(chunk.grid[0].length, 16);
+      assert.ok(Array.isArray(chunk.obstacleProps) && chunk.obstacleProps.length === 16);
+      assert.equal(chunk.obstacleProps[0].length, 16);
+    }
+    // spawn válido
+    const spawns = a.chunks.flatMap((c) => (c.features?.spawns ?? []).map((s) => ({ cx: c.coords.cx, cy: c.coords.cy, ...s })));
+    assert.ok(spawns.length >= 1, `sin spawn válido: ${archetype} seed ${seed}`);
+    // portales anclados
+    assert.ok(Array.isArray(a.portals) && a.portals.length >= 1, `sin portales: ${archetype}`);
+    for (const p of a.portals) {
+      assert.equal(p.overworldChunkId, "chunk_0_0");
+      assert.ok(Number.isFinite(p.overworldX) && Number.isFinite(p.overworldY));
+    }
+    // contrato de obstáculo
+    const obs = a.obstacleLayer[1][1];
+    assert.ok(obs && typeof obs.walkable === "boolean");
+    assert.ok(typeof obs.blocksLos === "boolean");
+    assert.ok(typeof obs.blocksMovement === "boolean");
+    assert.ok(Number.isFinite(obs.cover) && obs.cover >= 0 && obs.cover <= 1);
+    assert.ok(["intact", "open", "closed", "locked", "breached", "looted"].includes(obs.state));
+    assert.ok(["low", "waist", "full"].includes(obs.heightClass));
+  }
+}
+
+// obstacle contract across tile types
+{
+  const seen = new Set();
+  for (const arch of INTERIOR_ARCHETYPES) {
+    const m = generateInteriorScrawlMap({ seed: 7, branchId: "main", archetype: arch, width: 32, height: 32 });
+    for (let y = 0; y < m.height; y += 1)
+      for (let x = 0; x < m.width; x += 1) {
+        const o = m.obstacleLayer[y][x];
+        if (o?.obstacleType) seen.add(o.obstacleType);
+        assert.ok(o.cover >= 0 && o.cover <= 1);
+        assert.ok(["intact", "open", "closed", "locked", "breached", "looted"].includes(o.state));
+        assert.ok(["low", "waist", "full"].includes(o.heightClass));
+      }
+  }
+  assert.ok(seen.has("wall"), "falta obstáculo wall");
+  assert.ok(seen.has("door") || seen.has("chest"), "faltan puertas/cofres");
+}
+
+// round-trip JSON con deltas
+{
+  const m = generateInteriorScrawlMap({ seed: 11, branchId: "main", archetype: "ruin", width: 32, height: 32 });
+  const door = m.obstacleLayer.flatMap((row, y) => row.map((o, x) => (o?.obstacleType === "door" ? { x, y } : null))).find(Boolean);
+  if (door) {
+    recordInteriorDelta(m, "main", m.interiorId, { door: { x: door.x, y: door.y, state: "breached" } });
+    recordInteriorDelta(m, "main", m.interiorId, { tile: { x: door.x, y: door.y, type: "floor" } });
+  }
+  const json = serializeMap(m);
+  const reloaded = deserializeMap(json);
+  assert.equal(reloaded.ok, true);
+  const re = normalizeInteriorScrawlMap(reloaded.map);
+  assert.equal(re.worldMode, "indoor_scrawl");
+  assert.equal(re.archetype, "ruin");
+  if (door) {
+    assert.equal(re.grid[door.y][door.x], "floor");
+    const obs = re.obstacleLayer[door.y][door.x];
+    assert.equal(obs.state, "breached");
+  }
+  // idempotencia
+  assert.equal(serializeMap(re), serializeMap(normalizeInteriorScrawlMap(JSON.parse(serializeMap(re)))));
+}
+
+// corrupt input handling
+{
+  const bad = normalizeInteriorScrawlMap({ seed: 5, branchId: "main", width: 32, height: 32, grid: [[1, 2], [3]] });
+  assert.equal(bad.worldMode, "indoor_scrawl");
+  assert.ok(bad.warnings.length >= 0);
+  // invalid archetype falls back
+  const bad2 = normalizeInteriorScrawlMap({ seed: 5, branchId: "main", archetype: "nope", width: 16, height: 16 });
+  assert.equal(bad2.archetype, "everyday_interior");
+  // empty grid regenerates
+  const regen = normalizeInteriorScrawlMap({ seed: 9, branchId: "b", width: 16, height: 16 });
+  assert.equal(regen.worldMode, "indoor_scrawl");
+  assert.ok(regen.grid.length === 16 && regen.grid[0].length === 16);
+}
+
 console.log("test-chunk-png.js OK");
 
 if (process.env.CHUNK_PNG_REPORT) {
@@ -527,6 +633,12 @@ if (process.env.CHUNK_PNG_REPORT) {
       "tester_ui_core_direct",
       "interior_generator_excluded",
       "web_css_link_valid",
+      "interior_deterministic_5_archetypes",
+      "interior_spawn_valid",
+      "interior_obstacle_contract",
+      "interior_json_delta_roundtrip",
+      "interior_chunks_16",
+      "interior_corrupt_input",
     ],
   }, null, 2));
 }

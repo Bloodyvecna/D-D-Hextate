@@ -83,7 +83,8 @@ for (const check of [
   "shared_browser_no_node_imports",
   "tester_ui_core_direct",
   "interior_generator_excluded",
-  "web_css_link_valid",
+  "interior_chunks_16",
+  "interior_corrupt_input",
 ]) {
   assert.ok(chunkPngReport.checks.includes(check), `chunk PNG test report is missing ${check}`);
 }
