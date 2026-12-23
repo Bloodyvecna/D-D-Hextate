@@ -1,12 +1,28 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
 import { applyChunkPngAddon, moveChunkPlayer } from "./core/maps/dndChunk.js";
 import { parsePngChunkAddon } from "./core/maps/pngAddon.js";
+import { generateAzgaarLikeMap, normalizeAzgaarMap } from "./core/maps/azgaarAdapter.js";
+import { interpretMap, getVisibleChunks, simulateDistantEconomy } from "./core/maps/mapInterpreter.js";
+import {
+  serializeMap,
+  deserializeMap,
+  mapToPng,
+  mapFromPng,
+  saveMap,
+  loadMap,
+  createFileSystemStorage,
+} from "./core/maps/mapPersistence.js";
+import { decodePngBuffer } from "./core/engine/pngChunkCodec.js";
+import { TILE_TYPES } from "./core/tile-system.js";
 import { evaluateZoneDetection, hasLineOfSight } from "./core/rules/detection.js";
 import { computePerceptionScore } from "./core/rules/enemy_ai.js";
 import { createInitialState } from "./core/state/schema.js";
+
+const economyTable = JSON.parse(fs.readFileSync(new URL("./data/economy_chunks.json", import.meta.url), "utf8"));
 
 const WIDTH = 16;
 const HEIGHT = 16;
@@ -167,6 +183,198 @@ assert.deepEqual(baseState, originalState, "detection must not mutate the input 
 const noisyMove = moveChunkPlayer(amplifiedState, { x: 2, y: 1 }, { stealth: true });
 assert.equal(noisyMove.noiseLevel, 2, "environmentVars must amplify movement noise");
 
+// ---------- Extras: Azgaar -> chunks, persistencia y corruptos ----------
+const generatedMap = generateAzgaarLikeMap({
+  seed: 1337,
+  branchId: "main",
+  width: 64,
+  height: 64,
+  chunkSize: 16,
+  rivers: 3,
+  settlements: 6,
+});
+assert.equal(generatedMap.width, 64);
+assert.equal(generatedMap.height, 64);
+assert.equal(generatedMap.chunks.length, 16);
+assert.ok(generatedMap.regions.length > 0);
+assert.ok(generatedMap.settlements.length > 0);
+assert.ok(generatedMap.rivers.length > 0);
+assert.ok(generatedMap.routes.length > 0);
+assert.ok(generatedMap.chunks.flatMap((chunk) => chunk.features.stairs).length > 0);
+assert.ok(generatedMap.chunks.flatMap((chunk) => chunk.features.chests).length > 0);
+for (const chunk of generatedMap.chunks) {
+  assert.equal(chunk.grid.length, 16);
+  assert.equal(chunk.grid[0].length, 16);
+  assert.ok(chunk.grid.flat().every((type) => type in TILE_TYPES));
+}
+assert.equal(serializeMap(generateAzgaarLikeMap({
+  seed: 1337, branchId: "main", width: 64, height: 64, chunkSize: 16, rivers: 3, settlements: 6,
+})), serializeMap(generatedMap), "generación determinista");
+
+const AW = 32;
+const AH = 32;
+const azgaarCells = [];
+const azgaarElevations = [];
+for (let y = 0; y < AH; y += 1) {
+  const rowCells = [];
+  const rowElevations = [];
+  for (let x = 0; x < AW; x += 1) {
+    rowCells.push(x < 4 ? "ocean" : x > AW - 5 ? "mountain" : (x + y) % 9 === 0 ? "forest" : "grassland");
+    rowElevations.push(x < 4 ? 0.05 : x > AW - 5 ? 0.9 : 0.45);
+  }
+  azgaarCells.push(rowCells);
+  azgaarElevations.push(rowElevations);
+}
+const imported = normalizeAzgaarMap({
+  seed: 777,
+  branchId: "import-test",
+  cells: azgaarCells,
+  elevations: azgaarElevations,
+  rivers: [{ id: "r1", name: "Río Prueba", points: [{ x: 0, y: 0 }, { x: AW - 1, y: AH - 1 }] }],
+  routes: [{ id: "rt1", name: "Ruta Prueba", points: [{ x: 0, y: 0 }, { x: AW - 1, y: 0 }] }],
+  settlements: [{ id: "campamento", name: "Campamento", x: 4, y: 5, faction: "Colonos" }],
+  regions: [{ id: "region_a", name: "Región A", biome: "grassland", centroid: { x: 8, y: 8 } }],
+}, { seed: 777, branchId: "import-test", chunkSize: 16 });
+assert.equal(imported.width, 32);
+assert.equal(imported.height, 32);
+assert.equal(imported.chunks.length, 4);
+assert.ok(imported.settlements.some((settlement) => settlement.id === "campamento"));
+assert.ok(imported.chunks.some((chunk) => chunk.river));
+assert.ok(imported.chunks.some((chunk) => chunk.road));
+assert.ok(imported.chunks.some((chunk) => chunk.features.stairs.length > 0));
+assert.ok(imported.regions.length > 0);
+
+const corruptImport = normalizeAzgaarMap({ width: 0, height: 0, cells: "nope" }, { seed: 9, branchId: "corrupt" });
+assert.ok(corruptImport.chunks.length > 0);
+assert.ok(corruptImport.warnings.some((entry) => entry.code === "MAP_DATA_MISSING" || entry.code === "DIMENSIONS_MISMATCH"));
+for (const entry of [...corruptImport.warnings, ...imported.warnings]) {
+  assert.ok(entry.eventId, "warning sin eventId");
+  assert.ok(Number.isFinite(entry.tick), "warning sin tick");
+  assert.ok(Number.isFinite(entry.seed), "warning sin seed");
+  assert.ok(entry.branchId, "warning sin branchId");
+}
+
+const mapJson = serializeMap(generatedMap);
+const restored = deserializeMap(mapJson);
+assert.equal(restored.ok, true);
+assert.equal(serializeMap(restored.map), mapJson, "recarga idempotente");
+
+const memoryStore = new Map();
+const memoryStorage = {
+  getItem: (key) => memoryStore.get(key) ?? null,
+  setItem: (key, value) => memoryStore.set(key, value),
+};
+assert.equal(saveMap(generatedMap, memoryStorage).ok, true);
+const memoryLoaded = loadMap(memoryStorage);
+assert.equal(memoryLoaded.ok, true);
+assert.equal(serializeMap(memoryLoaded.map), mapJson);
+
+const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "dd-hextate-"));
+const fileStorage = createFileSystemStorage(
+  {
+    readFile: (filePath, encoding) => fs.readFileSync(filePath, encoding),
+    writeFile: (filePath, data, encoding) => fs.writeFileSync(filePath, data, encoding),
+  },
+  tempDirectory,
+  "roundtrip",
+);
+assert.equal(saveMap(generatedMap, fileStorage).ok, true);
+const fileLoaded = loadMap(fileStorage);
+assert.equal(fileLoaded.ok, true);
+assert.equal(serializeMap(fileLoaded.map), mapJson);
+
+const interpreted = interpretMap(generatedMap, {
+  economyTable,
+  economyLinks: { [generatedMap.chunks[0].id]: "campamento" },
+  activeChunkId: generatedMap.chunks[0].id,
+});
+assert.equal(interpreted.chunks.length, 16);
+for (const chunk of interpreted.chunks) {
+  assert.equal(chunk.typeGrid.length, 16);
+  assert.equal(chunk.typeGrid[0].length, 16);
+  assert.equal(chunk.collisionGrid.length, 16);
+  assert.equal(chunk.losMask.length, 16);
+  assert.equal(chunk.coverGrid.length, 16);
+  assert.equal(chunk.environmentVars.length, 16);
+  assert.ok(Array.isArray(chunk.stairs));
+  assert.ok(Array.isArray(chunk.chests));
+  assert.ok(Array.isArray(chunk.doors));
+  assert.ok(Array.isArray(chunk.spawns));
+}
+const linkedChunk = interpreted.chunks.find((chunk) => chunk.economyLinked);
+assert.ok(linkedChunk, "chunk económico enlazado");
+assert.equal(linkedChunk.economy.chunkId, "campamento");
+assert.ok(Number.isFinite(linkedChunk.economy.distanceFromOrigin));
+assert.ok(interpreted.chunks.some((chunk) => chunk.river && chunk.typeGrid.flat().includes("water")));
+
+const simulated = simulateDistantEconomy(interpreted, {
+  tick: 7,
+  cullingRadius: 1,
+  activeChunkId: generatedMap.chunks[0].id,
+});
+assert.ok(Object.keys(simulated.nearEconomy).length > 0);
+assert.ok(Object.keys(simulated.distantSummary).length > 0);
+const sampleCommodity = Object.values(simulated.nearEconomy)[0].commodities.rations_salted;
+assert.ok(sampleCommodity && sampleCommodity.unitPrice > 0);
+assert.ok(getVisibleChunks(interpreted, { x: 0, y: 0, radius: 1 }).length <= 9);
+
+const { png, width: pngWidth, height: pngHeight, warnings: pngWarnings } = mapToPng(generatedMap);
+assert.equal(pngWidth, 64);
+assert.equal(pngHeight, 64);
+assert.equal(pngWarnings.length, 0);
+const pngRoundTrip = await mapFromPng(
+  png,
+  (bytes) => decodePngBuffer(Buffer.from(bytes)),
+  { seed: generatedMap.seed, branchId: generatedMap.branchId },
+);
+assert.equal(pngRoundTrip.ok, true);
+assert.equal(pngRoundTrip.map.width, 64);
+assert.equal(pngRoundTrip.map.chunks.length, 16);
+assert.equal(pngRoundTrip.warnings.length, 0);
+assert.deepEqual(
+  pngRoundTrip.map.chunks.find((chunk) => chunk.coords.cx === 0 && chunk.coords.cy === 0).grid,
+  generatedMap.chunks[0].grid,
+  "round-trip PNG debe preservar el grid del chunk",
+);
+
+const corrupted = JSON.parse(mapJson);
+corrupted.chunks[0].grid = corrupted.chunks[0].grid.slice(0, 5);
+const corruptedLoad = deserializeMap(JSON.stringify(corrupted));
+assert.equal(corruptedLoad.ok, true);
+assert.ok(corruptedLoad.warnings.some((entry) => entry.code === "CHUNK_GRID_TRUNCATED" || entry.code === "CHUNK_GRID_PADDED"));
+for (const entry of corruptedLoad.warnings) {
+  assert.ok(entry.eventId && Number.isFinite(entry.tick) && Number.isFinite(entry.seed) && entry.branchId);
+}
+
+const invalidJson = deserializeMap("{ no json");
+assert.equal(invalidJson.ok, false);
+assert.equal(invalidJson.warnings[0].code, "MAP_JSON_INVALID");
+
+const unknownTileMap = JSON.parse(mapJson);
+unknownTileMap.chunks[3].grid[0][0] = "tile_unknown";
+const unknownTileLoad = deserializeMap(JSON.stringify(unknownTileMap));
+assert.equal(unknownTileLoad.ok, true);
+assert.ok(unknownTileLoad.warnings.some((entry) => entry.code === "UNKNOWN_TILE_TYPE"));
+
+const whitePixels = new Uint8Array(16 * 16 * 4).fill(255);
+const pngCorrupt = await mapFromPng(whitePixels, async () => ({ width: 16, height: 16, rgba: whitePixels }), {
+  seed: 1,
+  branchId: "png-corrupt",
+});
+assert.equal(pngCorrupt.ok, true);
+assert.ok(pngCorrupt.warnings.some((entry) => entry.code === "PALETTE_COLOR_MISMATCH"));
+
+const clampedPixels = new Uint8ClampedArray(whitePixels);
+const pngClamped = await mapFromPng(clampedPixels, async () => ({ width: 16, height: 16, rgba: clampedPixels }), {
+  seed: 2,
+  branchId: "png-clamped",
+});
+assert.equal(pngClamped.ok, true);
+assert.ok(pngClamped.warnings.some((entry) => entry.code === "PALETTE_COLOR_MISMATCH"));
+for (const entry of pngCorrupt.warnings) {
+  assert.ok(entry.eventId && Number.isFinite(entry.tick) && Number.isFinite(entry.seed) && entry.branchId);
+}
+
 console.log("test-chunk-png.js OK");
 
 if (process.env.CHUNK_PNG_REPORT) {
@@ -183,6 +391,11 @@ if (process.env.CHUNK_PNG_REPORT) {
       "environment_perception_noise",
       "deterministic_seed",
       "input_immutability",
+      "azgaar_import",
+      "map_roundtrip_idempotent",
+      "chunk_16_tile_features",
+      "corrupt_input_warnings",
+      "png_roundtrip",
     ],
   }, null, 2));
 }

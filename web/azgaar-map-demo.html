@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="data:," />
+  <title>D-D Hextate — Mapa Azgaar / chunks 16×16</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #10131a;
+      --panel: #181d27;
+      --panel-2: #202634;
+      --text: #e8ecf4;
+      --muted: #9aa7bb;
+      --accent: #f2c14e;
+      --accent-2: #58c4a3;
+      --danger: #ff6b6b;
+      --border: #2c3444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font: 14px/1.45 system-ui, Segoe UI, Roboto, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 20% 0%, #1d2637 0, transparent 45%),
+        radial-gradient(circle at 90% 10%, #263043 0, transparent 40%),
+        var(--bg);
+    }
+    main { max-width: 1180px; margin: 0 auto; padding: 24px 18px 48px; }
+    h1 { margin: 0 0 4px; font-size: 24px; letter-spacing: 0.2px; }
+    h2 { margin: 24px 0 10px; font-size: 16px; color: var(--accent); }
+    p.sub { margin: 0 0 18px; color: var(--muted); }
+    .layout { display: grid; grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); gap: 18px; align-items: start; }
+    @media (max-width: 820px) { .layout { grid-template-columns: 1fr; } }
+    .panel {
+      background: linear-gradient(180deg, var(--panel-2), var(--panel));
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: 0 12px 30px #0006;
+    }
+    .controls { display: grid; gap: 10px; }
+    label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.6px; }
+    input, button { font: inherit; }
+    input[type="number"], input[type="text"] {
+      width: 100%;
+      padding: 9px 10px;
+      color: var(--text);
+      background: #0d1119;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+    }
+    input:focus, button:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    button {
+      padding: 10px 12px;
+      color: #10131a;
+      background: var(--accent);
+      border: 0;
+      border-radius: 10px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.secondary { color: var(--text); background: #2b3446; }
+    button.danger { color: #fff; background: #8d2f35; }
+    button:hover { filter: brightness(1.08); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .file { color: var(--muted); font-size: 12px; }
+    canvas {
+      display: block;
+      width: 100%;
+      max-width: 720px;
+      margin: 0 auto;
+      image-rendering: pixelated;
+      background: #0b0e14;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .canvas-wrap { display: grid; gap: 10px; justify-items: center; }
+    pre {
+      margin: 0;
+      max-height: 340px;
+      overflow: auto;
+      padding: 12px;
+      color: #d7e0ef;
+      background: #0b0e14;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .stack { display: grid; gap: 12px; }
+    .status { min-height: 20px; color: var(--muted); }
+    .status.error { color: var(--danger); }
+    .warn-list { display: grid; gap: 6px; }
+    .warn-list p { margin: 0; padding: 8px 10px; background: #2a1b1e; border: 1px solid #5b2a2f; border-radius: 8px; color: #ffd7d7; }
+    .warn-list p.ok { background: #14251d; border-color: #2c5a43; color: #c9f2dc; }
+    .muted { color: var(--muted); }
+    .hint { color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>D-D Hextate · Azgaar → chunks 16×16</h1>
+    <p class="sub">Genera o importa un mapa tipo Azgaar, lo interpreta en chunks 16×16, guarda en <code>localStorage</code> y exporta/importa PNG. Todo ocurre en el navegador.</p>
+
+    <div class="layout">
+      <section class="panel">
+        <h2>Generar / importar</h2>
+        <div class="controls">
+          <div class="row">
+            <label>Semilla <input id="seed" type="number" value="1337" min="0" step="1" /></label>
+            <label>Rama <input id="branchId" type="text" value="main" /></label>
+          </div>
+          <div class="row">
+            <label>Ancho (múltiplo de 16) <input id="width" type="number" value="64" min="16" step="16" /></label>
+            <label>Alto (múltiplo de 16) <input id="height" type="number" value="64" min="16" step="16" /></label>
+          </div>
+          <div class="row">
+            <label>Ríos <input id="rivers" type="number" value="3" min="0" step="1" /></label>
+            <label>Asentamientos <input id="settlements" type="number" value="6" min="0" step="1" /></label>
+          </div>
+          <button id="btnGenerate">Generar mapa</button>
+          <button id="btnSave" class="secondary">Guardar en localStorage</button>
+          <button id="btnLoad" class="secondary">Cargar guardado</button>
+          <button id="btnExport" class="secondary">Exportar PNG</button>
+        </div>
+
+        <h2>Archivos</h2>
+        <div class="controls">
+          <label class="file">JSON Azgaar / mapa guardado
+            <input id="jsonFile" type="file" accept="application/json,.json" />
+          </label>
+          <label class="file">PNG de mapa
+            <input id="pngFile" type="file" accept="image/png" />
+          </label>
+        </div>
+        <p class="hint">El PNG debe ser una cuadrícula múltiplo de 16 y usar colores de la paleta del proyecto.</p>
+      </section>
+
+      <section class="stack">
+        <div class="panel canvas-wrap">
+          <canvas id="mapCanvas" width="64" height="64"></canvas>
+          <p id="status" class="status">Cargando…</p>
+        </div>
+
+        <div class="panel">
+          <h2>Metadatos</h2>
+          <pre id="meta">Sin mapa.</pre>
+        </div>
+
+        <div class="panel">
+          <h2>Advertencias estructuradas</h2>
+          <div id="warnings" class="warn-list"><p class="ok">Sin advertencias.</p></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="./azgaar-map-demo.js"></script>
+</body>
+</html>
