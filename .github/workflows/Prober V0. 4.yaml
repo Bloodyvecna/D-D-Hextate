@@ -1,0 +1,209 @@
+name: Probe JS, JSON & HTML Changes
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_file:
+        description: "Archivo objetivo a investigar (opcional, ej: src/app.js, package.json o index.html)"
+        required: false
+        default: ""
+      digest_format:
+        description: "Formato principal del digest de auditoria (txt o json)"
+        required: false
+        default: "json"
+  push:
+    paths:
+      - "**/*.js"
+      - "**/*.mjs"
+      - "**/*.json"
+      - "**/*.html"
+      - "**/*.htm"
+    paths-ignore:
+      - "node_modules/**"
+      - "**/node_modules/**"
+      - "dist/**"
+      - "**/dist/**"
+      - "build/**"
+      - "**/build/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-js-json-html-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Collect JS, JSON & HTML map, summary and audit digest
+        shell: bash
+        env:
+          RAW_TARGET: ${{ inputs.target_file }}
+          DIGEST_FORMAT: ${{ inputs.digest_format }}
+        run: |
+          set -euo pipefail
+
+          TARGET="$(printf '%s' "$RAW_TARGET" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          FORMAT="$(printf '%s' "$DIGEST_FORMAT" | tr -d '\r' | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          case "$FORMAT" in
+            txt|json) ;;
+            *) FORMAT="json" ;;
+          esac
+
+          REPORT_FILE="probe_report.md"
+          DIGEST_TXT="probe_audit_digest.txt"
+          DIGEST_JSON="probe_audit_digest.json"
+
+          EXCLUDE_ARGS=(
+            --exclude-dir=node_modules
+            --exclude-dir=dist
+            --exclude-dir=build
+            --exclude-dir=.git
+          )
+
+          {
+            echo "## Probe JS/JSON/HTML Report"
+            echo "- Target: \`${TARGET:-all-changed-or-repo}\`"
+            echo ""
+            echo "### 1. HTML script/link/id map"
+            grep -rnE "<script|<link|id=" \
+              --include="*.html" \
+              --include="*.htm" \
+              "${EXCLUDE_ARGS[@]}" . || true
+
+            echo ""
+            echo "### 2. JS imports/exports/DOM/listeners map"
+            grep -rnE "import |export |require\(|addEventListener|querySelector|getElementById|window\.|globalThis\." \
+              --include="*.js" \
+              --include="*.mjs" \
+              "${EXCLUDE_ARGS[@]}" . || true
+
+            echo ""
+            echo "### 3. JSON keys/structure map"
+            grep -rnE '"[^"]+"\s*:' \
+              --include="*.json" \
+              "${EXCLUDE_ARGS[@]}" . || true
+
+            if [ -n "$TARGET" ] && [ -f "$TARGET" ]; then
+              BASENAME="$(basename "$TARGET")"
+              echo ""
+              echo "### 4. Target references across repo"
+              {
+                grep -rnF "$TARGET" "${EXCLUDE_ARGS[@]}" . || true
+                if [ "$BASENAME" != "$TARGET" ]; then
+                  grep -rnF "$BASENAME" "${EXCLUDE_ARGS[@]}" . || true
+                fi
+              } | sort -u
+
+              echo ""
+              echo "### 5. Numbered lines of target ($TARGET)"
+              nl -ba "$TARGET"
+            elif [ -n "$TARGET" ]; then
+              echo ""
+              echo "### 4. Target warning"
+              echo "- No se encontro el archivo objetivo en el workspace: \`$TARGET\`"
+            fi
+          } > "$REPORT_FILE"
+
+          TARGET_ENV="$TARGET" \
+          FORMAT_ENV="$FORMAT" \
+          DIGEST_JSON_ENV="$DIGEST_JSON" \
+          DIGEST_TXT_ENV="$DIGEST_TXT" \
+          python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+ignore_dirs = {"node_modules", "dist", "build", ".git"}
+root = Path(".")
+
+js_files = []
+json_files = []
+json_errors = []
+html_files = []
+
+for p in root.rglob("*"):
+    if not p.is_file():
+        continue
+    if any(part in ignore_dirs for part in p.parts):
+        continue
+    rel = p.as_posix()
+    suffix = p.suffix.lower()
+    if suffix in {".js", ".mjs"}:
+        js_files.append(rel)
+    elif suffix == ".json":
+        json_files.append(rel)
+        try:
+            json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        except Exception as exc:
+            json_errors.append({"file": rel, "error": str(exc)})
+    elif suffix in {".html", ".htm"}:
+        html_files.append(rel)
+
+target = os.environ.get("TARGET_ENV", "")
+fmt = os.environ.get("FORMAT_ENV", "json")
+digest_json_path = Path(os.environ.get("DIGEST_JSON_ENV", "probe_audit_digest.json"))
+digest_txt_path = Path(os.environ.get("DIGEST_TXT_ENV", "probe_audit_digest.txt"))
+target_exists = bool(target) and Path(target).is_file()
+
+digest = {
+    "schema": "agent-gemini-audit-digest/v1",
+    "preferred_format": fmt,
+    "target_file": target or None,
+    "target_exists": target_exists,
+    "counts": {
+        "js_files": len(js_files),
+        "json_files": len(json_files),
+        "json_parse_errors": len(json_errors),
+        "html_files": len(html_files),
+    },
+    "samples": {
+        "js": sorted(js_files)[:100],
+        "json": sorted(json_files)[:100],
+        "html": sorted(html_files)[:50],
+    },
+    "json_errors": json_errors[:50],
+}
+
+digest_json_path.write_text(
+    json.dumps(digest, indent=2, ensure_ascii=False) + "\n",
+    encoding="utf-8",
+)
+
+txt_lines = [
+    f"AUDIT_DIGEST v1 | preferred={fmt} | target={target or 'none'} | target_exists={target_exists}",
+    f"COUNTS: js={len(js_files)} json={len(json_files)} json_errors={len(json_errors)} html={len(html_files)}",
+    "JSON_ERRORS: " + (", ".join(f"{e['file']}:{e['error']}" for e in json_errors[:10]) or "none"),
+    "FILES_SAMPLE: " + ", ".join((sorted(js_files) + sorted(json_files))[:25]),
+]
+digest_txt_path.write_text("\n".join(txt_lines) + "\n", encoding="utf-8")
+
+target_status = "present" if target_exists else ("missing" if target else "auto")
+summary_lines = [
+    f"- Probe completado (`target={target or 'repo'}` | estado={target_status})",
+    f"- Archivos escaneados: {len(js_files)} JS/MJS, {len(json_files)} JSON, {len(html_files)} HTML",
+    f"- Validacion JSON: {len(json_errors)} error(es) de parseo detectados",
+    f"- Digest listo: `{digest_json_path.name if fmt == 'json' else digest_txt_path.name}` (adjuntos `{digest_json_path.name}` y `{digest_txt_path.name}`)",
+]
+
+summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+if summary_path:
+    with open(summary_path, "a", encoding="utf-8") as fh:
+        fh.write("\n".join(summary_lines) + "\n")
+PY
+
+      - name: Upload audit digests and report
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-audit-digest
+          path: |
+            probe_report.md
+            probe_audit_digest.json
+            probe_audit_digest.txt
+          if-no-files-found: ignore
+          retention-days: 7
