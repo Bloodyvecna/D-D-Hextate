@@ -1,0 +1,67 @@
+name: Probe JS & HTML Changes
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_file:
+        description: "Archivo objetivo a investigar (opcional, ej: src/app.js o index.html)"
+        required: false
+        default: ""
+  push:
+    paths:
+      - "**/*.js"
+      - "**/*.mjs"
+      - "**/*.html"
+      - "**/*.htm"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Collect JS & HTML map and target context
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TARGET="${{ inputs.target_file }}"
+          EXCLUDES="--exclude-dir=node_modules,dist,build,.git"
+
+          {
+            echo "## Probe JS/HTML Report"
+            echo "- Target: \`${TARGET:-repo-scan}\`"
+            echo ""
+            echo "### 1. HTML script/link/id map"
+            grep -rnE "<script|<link|id=" --include="*.html" --include="*.htm" $EXCLUDES . || true
+
+            echo ""
+            echo "### 2. JS imports/exports/DOM/listeners map"
+            grep -rnE "import |export |require\(|addEventListener|querySelector|getElementById|window\.|globalThis\." \
+              --include="*.js" --include="*.mjs" $EXCLUDES . || true
+
+            if [ -n "$TARGET" ] && [ -f "$TARGET" ]; then
+              BASENAME="$(basename "$TARGET")"
+              ESCAPED_TARGET="$(printf '%s' "$TARGET" | sed 's/[.[*^$()+?{|]/\\&/g')"
+              ESCAPED_BASE="$(printf '%s' "$BASENAME" | sed 's/[.[*^$()+?{|]/\\&/g')"
+
+              echo ""
+              echo "### 3. Target references across repo"
+              grep -rnE "${ESCAPED_TARGET}|${ESCAPED_BASE}" $EXCLUDES . || true
+
+              echo ""
+              echo "### 4. Numbered lines of target ($TARGET)"
+              nl -ba "$TARGET"
+            elif [ -n "$TARGET" ]; then
+              echo ""
+              echo "> Aviso: el archivo objetivo \`$TARGET\` no existe en el workspace."
+            fi
+          } > probe_report.md
+
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            cat probe_report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
