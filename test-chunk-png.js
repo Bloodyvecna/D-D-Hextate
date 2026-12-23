@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { applyChunkPngAddon, moveChunkPlayer } from "./core/maps/dndChunk.js";
 import { parsePngChunkAddon } from "./core/maps/pngAddon.js";
@@ -23,6 +24,104 @@ import { computePerceptionScore } from "./core/rules/enemy_ai.js";
 import { createInitialState } from "./core/state/schema.js";
 
 const economyTable = JSON.parse(fs.readFileSync(new URL("./data/economy_chunks.json", import.meta.url), "utf8"));
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+
+function stripJsComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+function readRepoFile(relative) {
+  const filePath = path.join(ROOT, relative);
+  assert.ok(fs.existsSync(filePath), `Falta el archivo esperado: ${relative}`);
+  return fs.readFileSync(filePath, "utf8");
+}
+
+// El generador PNG roto y los duplicados web deben desaparecer.
+assert.equal(fs.existsSync(path.join(ROOT, "core/maps/pngGenerator.js")), false,
+  "core/maps/pngGenerator.js debe retirarse (usaba node:zlib/Buffer y duplicaba mapPersistence).");
+assert.equal(fs.existsSync(path.join(ROOT, "web/png-codec.js")), false,
+  "web/png-codec.js es un duplicado de core/png-codec.js y debe retirarse.");
+assert.equal(fs.existsSync(path.join(ROOT, "web/core-browser.js")), false,
+  "web/core-browser.js era un espejo redundante y debe retirarse.");
+
+// El tester debe enlazar directamente con core/ y con styles.css válido.
+const indexHtml = readRepoFile("web/index.html");
+assert.match(indexHtml, /<link rel="stylesheet" href="\.\/styles\.css"\s*\/?>/,
+  "web/index.html debe enlazar ./styles.css");
+assert.match(indexHtml, /<script type="module" src="\.\/app\.js"><\/script>/,
+  "web/index.html debe cargar ./app.js");
+assert.doesNotMatch(indexHtml, /map-generator\.html|dungeon-map\.js|mapGenerator\.js|pngGenerator\.js/,
+  "el tester no debe referenciar generadores interiores/duplicados");
+
+const appJs = readRepoFile("web/app.js");
+assert.match(appJs, /from\s+["']\.\.\/core\//,
+  "web/app.js debe importar directamente desde core/");
+for (const forbidden of [
+  "./core-browser.js",
+  "./png-codec.js",
+  "./worldGen.js",
+  "./chunk-engine.js",
+  "./tile-system.js",
+  "../core/index.js",
+  "dungeon-map.js",
+  "mapGenerator.js",
+  "pngGenerator.js",
+]) {
+  assert.doesNotMatch(appJs, new RegExp(`from\\s+["'][^"']*${forbidden.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+    `web/app.js no debe importar ${forbidden}`);
+}
+
+const stylesCss = readRepoFile("web/styles.css");
+assert.ok(stylesCss.includes(".tester") && stylesCss.includes(".btn"),
+  "web/styles.css must style the tester UI");
+assert.equal((stylesCss.match(/{/g) ?? []).length, (stylesCss.match(/}/g) ?? []).length,
+  "web/styles.css braces must balance");
+
+const htmlIds = new Set([...indexHtml.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+const appIds = new Set([...appJs.matchAll(/\$\("([^"]+)"\)/g)].map((match) => match[1]));
+for (const id of appIds) {
+  assert.ok(htmlIds.has(id), `web/app.js references missing #${id}`);
+}
+
+const sharedBrowserFiles = [
+  "web/app.js",
+  "web/azgaar-map-client.js",
+  "web/azgaar-map-demo.js",
+  "core/png-codec.js",
+  "core/palette.js",
+  "core/tile-system.js",
+  "core/chunk-engine.js",
+  "core/maps/azgaarAdapter.js",
+  "core/maps/mapInterpreter.js",
+  "core/maps/mapPersistence.js",
+  "core/maps/pngExport.js",
+  "core/engine/worldTick.js",
+  "core/rules/detection.js",
+  "core/rules/sanity_disgust.js",
+  "core/rules/stealth_control.js",
+  "core/rules/probability_resolvers.js",
+  "core/dice/roller.js",
+  "core/dice/formulas.js",
+  "core/state/schema.js",
+];
+for (const file of sharedBrowserFiles) {
+  const source = stripJsComments(readRepoFile(file));
+  assert.doesNotMatch(source, /\bnode:(fs|zlib|path|url)\b|require\s*\(/,
+    `${file} es un módulo compartido y no debe importar Node-only`);
+}
+
+// El decodificador PNG solo-Node queda aislado en tests/backend.
+for (const file of ["core/engine/pngChunkCodec.js", "core/maps/pngAddon.js"]) {
+  assert.match(stripJsComments(readRepoFile(file)), /\bnode:(fs|zlib|path|url)\b/,
+    `${file} debe seguir siendo Node-only`);
+}
+for (const file of ["web/app.js", "web/azgaar-map-client.js", "web/azgaar-map-demo.js"]) {
+  assert.doesNotMatch(stripJsComments(readRepoFile(file)), /pngChunkCodec|pngAddon/,
+    `${file} no debe importar el decodificador PNG solo-Node`);
+}
 
 const WIDTH = 16;
 const HEIGHT = 16;
@@ -283,6 +382,32 @@ const fileLoaded = loadMap(fileStorage);
 assert.equal(fileLoaded.ok, true);
 assert.equal(serializeMap(fileLoaded.map), mapJson);
 
+const jsonContract = JSON.parse(mapJson);
+assert.equal(jsonContract.schemaVersion, 1, "JSON canónico debe declarar schemaVersion");
+assert.ok(Array.isArray(jsonContract.chunks) && jsonContract.chunks.length > 0,
+  "JSON canónico debe contener chunks");
+for (const chunk of jsonContract.chunks) {
+  assert.equal(chunk.size, 16, "cada chunk debe ser 16x16");
+  assert.equal(chunk.grid.length, 16, "grid del chunk con 16 filas");
+  assert.equal(chunk.grid[0].length, 16, "grid del chunk con 16 columnas");
+  assert.ok(chunk.features && typeof chunk.features === "object", "chunk sin features");
+  assert.ok(Array.isArray(chunk.features.stairs));
+  assert.ok(Array.isArray(chunk.features.chests));
+  assert.ok(Array.isArray(chunk.features.doors));
+  assert.ok(Array.isArray(chunk.features.spawns));
+}
+const jsonReloaded = deserializeMap(mapJson);
+assert.equal(jsonReloaded.ok, true, "recarga del JSON canónico");
+assert.equal(jsonReloaded.map.chunks.length, jsonContract.chunks.length, "recarga debe preservar chunks");
+const sampleChunk = jsonContract.chunks[0];
+const sampleReloaded = jsonReloaded.map.chunks.find((entry) => entry.id === sampleChunk.id);
+assert.ok(sampleReloaded, "recarga debe preservar el chunk de ejemplo");
+assert.deepEqual(sampleReloaded.grid, sampleChunk.grid, "recarga debe preservar el grid");
+assert.equal(sampleReloaded.features.stairs.length, sampleChunk.features.stairs.length);
+assert.equal(sampleReloaded.features.chests.length, sampleChunk.features.chests.length);
+assert.equal(sampleReloaded.features.doors.length, sampleChunk.features.doors.length);
+assert.equal(sampleReloaded.features.spawns.length, sampleChunk.features.spawns.length);
+
 const interpreted = interpretMap(generatedMap, {
   economyTable,
   economyLinks: { [generatedMap.chunks[0].id]: "campamento" },
@@ -396,6 +521,12 @@ if (process.env.CHUNK_PNG_REPORT) {
       "chunk_16_tile_features",
       "corrupt_input_warnings",
       "png_roundtrip",
+      "json_chunks_contract",
+      "png_generator_removed",
+      "shared_browser_no_node_imports",
+      "tester_ui_core_direct",
+      "interior_generator_excluded",
+      "web_css_link_valid",
     ],
   }, null, 2));
 }

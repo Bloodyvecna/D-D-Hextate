@@ -9,6 +9,18 @@ import * as sanityDisgust from "../core/rules/sanity_disgust.js";
 const require = createRequire(import.meta.url);
 const { loadModPacks } = require("../core/mods/modLoader.js");
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+function stripJsComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+function readRepoFile(relative) {
+  const filePath = path.join(root, relative);
+  assert.ok(fs.existsSync(filePath), `Falta el archivo esperado: ${relative}`);
+  return fs.readFileSync(filePath, "utf8");
+}
 const artifactDir = path.resolve(
   root,
   process.env.MATRIX_ARTIFACT_DIR || "artifacts/mechanics-matrix",
@@ -66,6 +78,12 @@ for (const check of [
   "environment_perception_noise",
   "deterministic_seed",
   "input_immutability",
+  "json_chunks_contract",
+  "png_generator_removed",
+  "shared_browser_no_node_imports",
+  "tester_ui_core_direct",
+  "interior_generator_excluded",
+  "web_css_link_valid",
 ]) {
   assert.ok(chunkPngReport.checks.includes(check), `chunk PNG test report is missing ${check}`);
 }
@@ -177,6 +195,85 @@ for (const run of modPackRuns) {
   assert.ok(run.modPacksLoaded.includes("mod_pack_alpha"),
     `${run.runId}: expected mod_pack_alpha to load`);
   assert.ok(run.inventoryCount >= 3, `${run.runId}: mod pack item missing from inventory`);
+}
+
+// ---------- Contrato de archivos: sin PNG roto, duplicados web ni imports Node ----------
+assert.equal(fs.existsSync(path.join(root, "core/maps/pngGenerator.js")), false,
+  "core/maps/pngGenerator.js must be removed (node:zlib/Buffer duplicate)");
+assert.equal(fs.existsSync(path.join(root, "web/png-codec.js")), false,
+  "web/png-codec.js duplicate must be removed");
+assert.equal(fs.existsSync(path.join(root, "web/core-browser.js")), false,
+  "web/core-browser.js mirror must be removed");
+
+const indexHtml = readRepoFile("web/index.html");
+assert.match(indexHtml, /<link rel="stylesheet" href="\.\/styles\.css"\s*\/?>/,
+  "web/index.html must link ./styles.css");
+assert.match(indexHtml, /<script type="module" src="\.\/app\.js"><\/script>/,
+  "web/index.html must load ./app.js");
+assert.doesNotMatch(indexHtml, /map-generator\.html|dungeon-map\.js|mapGenerator\.js|pngGenerator\.js/,
+  "tester page must not reference interior/duplicate generators");
+
+const appJs = readRepoFile("web/app.js");
+assert.match(appJs, /from\s+["']\.\.\/core\//, "web/app.js must import directly from core/");
+for (const forbidden of [
+  "./core-browser.js",
+  "./png-codec.js",
+  "./worldGen.js",
+  "./chunk-engine.js",
+  "./tile-system.js",
+  "../core/index.js",
+  "dungeon-map.js",
+  "mapGenerator.js",
+  "pngGenerator.js",
+]) {
+  assert.doesNotMatch(appJs, new RegExp(`from\\s+["'][^"']*${forbidden.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+    `web/app.js must not import ${forbidden}`);
+}
+
+const stylesCss = readRepoFile("web/styles.css");
+assert.ok(stylesCss.includes(".tester") && stylesCss.includes(".btn"),
+  "web/styles.css must style the tester UI");
+assert.equal((stylesCss.match(/{/g) ?? []).length, (stylesCss.match(/}/g) ?? []).length,
+  "web/styles.css braces must balance");
+
+const htmlIds = new Set([...indexHtml.matchAll(/\bid="([^"]+)"/g)].map((match) => match[1]));
+const appIds = new Set([...appJs.matchAll(/\$\("([^"]+)"\)/g)].map((match) => match[1]));
+for (const id of appIds) {
+  assert.ok(htmlIds.has(id), `web/app.js references missing #${id}`);
+}
+
+const sharedBrowserFiles = [
+  "web/app.js",
+  "web/azgaar-map-client.js",
+  "web/azgaar-map-demo.js",
+  "core/png-codec.js",
+  "core/palette.js",
+  "core/tile-system.js",
+  "core/chunk-engine.js",
+  "core/maps/azgaarAdapter.js",
+  "core/maps/mapInterpreter.js",
+  "core/maps/mapPersistence.js",
+  "core/maps/pngExport.js",
+  "core/engine/worldTick.js",
+  "core/rules/detection.js",
+  "core/rules/sanity_disgust.js",
+  "core/rules/stealth_control.js",
+  "core/rules/probability_resolvers.js",
+  "core/dice/roller.js",
+  "core/dice/formulas.js",
+  "core/state/schema.js",
+];
+for (const file of sharedBrowserFiles) {
+  assert.doesNotMatch(stripJsComments(readRepoFile(file)), /\bnode:(fs|zlib|path|url)\b|require\s*\(/,
+    `${file} must stay browser-safe (no Node-only imports)`);
+}
+for (const file of ["core/engine/pngChunkCodec.js", "core/maps/pngAddon.js"]) {
+  assert.match(stripJsComments(readRepoFile(file)), /\bnode:(fs|zlib|path|url)\b/,
+    `${file} must stay isolated Node-only`);
+}
+for (const file of ["web/app.js", "web/azgaar-map-client.js", "web/azgaar-map-demo.js"]) {
+  assert.doesNotMatch(stripJsComments(readRepoFile(file)), /pngChunkCodec|pngAddon/,
+    `${file} must not import Node-only PNG decoding`);
 }
 
 console.log(

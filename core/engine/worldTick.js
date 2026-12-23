@@ -70,40 +70,19 @@ function safeClone(value, seen = new WeakMap()) {
   return obj;
 }
 
-function isNodeRuntime() {
-  return typeof process !== 'undefined' && Boolean(process.versions?.node);
-}
-
-async function loadNodeEconomyTable() {
-  const fsMod = await import('node:fs');
-  const pathMod = await import('node:path');
-  const urlMod = await import('node:url');
-  const dir = pathMod.dirname(urlMod.fileURLToPath(import.meta.url));
-  const candidate = pathMod.resolve(dir, '../../data/economy_chunks.json');
-  if (!fsMod.existsSync(candidate)) {
-    return DEFAULT_ECONOMY_TABLE;
-  }
-  return JSON.parse(fsMod.readFileSync(candidate, 'utf8'));
-}
-
+/**
+ * Carga la tabla económica por URL (fetch). En Node se recomienda pasar el JSON
+ * explícitamente a runWorldTick() para que este módulo compartido siga sin imports
+ * de los módulos fs/zlib/path/url de Node.
+ */
 export async function loadDefaultEconomyTable(options = {}) {
-  if (isNodeRuntime()) {
-    try {
-      return await loadNodeEconomyTable();
-    } catch {
-      return DEFAULT_ECONOMY_TABLE;
-    }
-  }
-  if (typeof fetch === 'function') {
-    const url = options.url || new URL('../../data/economy_chunks.json', import.meta.url).href;
-    try {
-      const res = await fetch(url);
-      if (res.ok) {
-        return await res.json();
-      }
-    } catch {
-      return DEFAULT_ECONOMY_TABLE;
-    }
+  if (typeof fetch !== 'function') return DEFAULT_ECONOMY_TABLE;
+  const url = options.url ?? new URL('../../data/economy_chunks.json', import.meta.url).href;
+  try {
+    const res = await fetch(url);
+    if (res.ok) return await res.json();
+  } catch {
+    return DEFAULT_ECONOMY_TABLE;
   }
   return DEFAULT_ECONOMY_TABLE;
 }

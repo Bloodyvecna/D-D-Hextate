@@ -3,11 +3,283 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Estrella del Amanecer — Core Vanilla</title>
+  <title>D-D Hextate · Tester exterior Azgaar</title>
+  <meta
+    name="description"
+    content="Tester de mapas exteriores Azgaar -> chunks 16x16, persistencia JSON/PNG, economía off-screen y reglas de juego."
+  />
+  <link rel="icon" href="data:," />
   <link rel="stylesheet" href="./styles.css" />
 </head>
-<body class="rw-theme">
-  <div id="app" class="rw-shell"></div>
+<body>
+  <div class="tester">
+    <header class="tester-header">
+      <div class="tester-header__text">
+        <h1>D-D Hextate · Tester exterior</h1>
+        <p>
+          Mapas exteriores Azgaar -&gt; chunks 16&times;16, persistencia canónica JSON,
+          edición por coordenadas y reglas de tiradas/detección/sigilo/sanidad.
+        </p>
+      </div>
+      <div class="tester-badges">
+        <span class="badge badge--ok">JSON canónico</span>
+        <span class="badge badge--ok">chunks 16&times;16</span>
+        <span class="badge badge--warn">sin generador interior procedural</span>
+      </div>
+    </header>
+
+    <p class="tester-scope">
+      <strong>Alcance:</strong> solo generación/importación de mapas exteriores tipo Azgaar.
+      El generador procedural de interior/dungeon está excluido del tester y no se usa en esta ruta.
+    </p>
+
+    <main class="tester-grid">
+      <section class="panel panel--map" aria-labelledby="map-title">
+        <div class="panel__head">
+          <h2 id="map-title">Mapa exterior y chunk activo</h2>
+          <span id="status" class="status">Cargando…</span>
+        </div>
+
+        <div class="canvases">
+          <figure class="canvas-card">
+            <h3>Mapa completo</h3>
+            <canvas id="mapCanvas" width="64" height="64" aria-label="Mapa exterior completo"></canvas>
+          </figure>
+          <figure class="canvas-card">
+            <h3>Chunk activo 16&times;16</h3>
+            <canvas id="chunkCanvas" width="16" height="16" aria-label="Chunk activo de 16 por 16"></canvas>
+          </figure>
+        </div>
+
+        <pre id="meta" class="pre pre--meta">Sin mapa.</pre>
+      </section>
+
+      <section class="panel" aria-labelledby="persist-title">
+        <div class="panel__head">
+          <h2 id="persist-title">Generar / importar / persistir</h2>
+        </div>
+
+        <div class="field-grid">
+          <label class="field">Semilla
+            <input id="seed" type="number" min="0" step="1" value="1337" />
+          </label>
+          <label class="field">Rama
+            <input id="branchId" type="text" value="main" autocomplete="off" />
+          </label>
+          <label class="field">Ancho (m&uacute;ltiplo de 16)
+            <input id="width" type="number" min="16" step="16" value="64" />
+          </label>
+          <label class="field">Alto (m&uacute;ltiplo de 16)
+            <input id="height" type="number" min="16" step="16" value="64" />
+          </label>
+          <label class="field">R&iacute;os
+            <input id="rivers" type="number" min="0" max="8" step="1" value="3" />
+          </label>
+          <label class="field">Asentamientos
+            <input id="settlements" type="number" min="0" max="12" step="1" value="6" />
+          </label>
+        </div>
+
+        <div class="button-row">
+          <button id="btnGenerate" type="button" class="btn btn--primary">Generar exterior</button>
+          <button id="btnSaveLocal" type="button" class="btn">Guardar localStorage</button>
+          <button id="btnLoadLocal" type="button" class="btn">Cargar localStorage</button>
+          <button id="btnExportPng" type="button" class="btn">Exportar PNG</button>
+          <button id="btnCopyJson" type="button" class="btn">Copiar JSON</button>
+        </div>
+
+        <div class="file-row">
+          <label class="file-field">JSON Azgaar / mapa canónico
+            <input id="jsonFile" type="file" accept="application/json,.json" />
+          </label>
+          <label class="file-field">PNG de mapa
+            <input id="pngFile" type="file" accept="image/png" />
+          </label>
+        </div>
+
+        <p class="hint">
+          El JSON canónico incluye <code>schemaVersion</code>, <code>seed</code>,
+          <code>branchId</code>, dimensiones y chunks 16&times;16 con grid/features.
+          El PNG usa la paleta del proyecto y debe ser m&uacute;ltiplo de 16.
+        </p>
+      </section>
+
+      <section class="panel" aria-labelledby="chunk-title">
+        <div class="panel__head">
+          <h2 id="chunk-title">Chunk activo y edici&oacute;n de tiles por X/Y</h2>
+        </div>
+
+        <div class="field-grid field-grid--compact">
+          <label class="field">Chunk X
+            <input id="chunkX" type="number" value="0" />
+          </label>
+          <label class="field">Chunk Y
+            <input id="chunkY" type="number" value="0" />
+          </label>
+          <button id="btnJumpChunk" type="button" class="btn btn--wide">Ir al chunk</button>
+        </div>
+
+        <div class="field-grid field-grid--compact">
+          <label class="field">Tile X (global)
+            <input id="tileX" type="number" value="0" />
+          </label>
+          <label class="field">Tile Y (global)
+            <input id="tileY" type="number" value="0" />
+          </label>
+          <label class="field field--grow">Tipo de tile
+            <select id="tileType"></select>
+          </label>
+        </div>
+
+        <div class="button-row">
+          <button id="btnApplyTile" type="button" class="btn btn--primary">Aplicar tile</button>
+          <button id="btnClearTile" type="button" class="btn">Restaurar floor</button>
+        </div>
+
+        <div class="field-grid field-grid--compact">
+          <label class="field field--grow">Enlace econ&oacute;mico del chunk
+            <select id="economyLink"></select>
+          </label>
+          <button id="btnApplyEconomy" type="button" class="btn">Recalcular enlace</button>
+        </div>
+
+        <pre id="chunkFacts" class="pre">Sin chunk.</pre>
+        <details>
+          <summary>Grid del chunk activo</summary>
+          <pre id="chunkGridJson" class="pre pre--compact">null</pre>
+        </details>
+        <details>
+          <summary>Metadatos y econ&oacute;mica del chunk</summary>
+          <pre id="chunkJson" class="pre pre--compact">null</pre>
+        </details>
+      </section>
+
+      <section class="panel" aria-labelledby="economy-title">
+        <div class="panel__head">
+          <h2 id="economy-title">Econom&iacute;a / tick off-screen</h2>
+        </div>
+        <p class="hint">
+          Usa <code>data/economy_chunks.json</code> y <code>core/engine/worldTick.js</code>.
+          El tick cull&iacute;ona la vista: cerca simula comercios, fuera de vista solo resumen/tensi&oacute;n.
+        </p>
+        <div class="button-row">
+          <button id="btnWorldTick" type="button" class="btn btn--primary">Tick mundial off-screen</button>
+          <button id="btnSimulateEconomy" type="button" class="btn">Simular econom&iacute;a del mapa</button>
+        </div>
+        <pre id="economyOut" class="pre">Sin tick de econom&iacute;a.</pre>
+      </section>
+
+      <section class="panel" aria-labelledby="rules-title">
+        <div class="panel__head">
+          <h2 id="rules-title">Reglas: tiradas, detenci&oacute;n, sigilo, sanidad/asco</h2>
+        </div>
+        <p class="hint">
+          El estado de reglas usa un escenario fijo de 16&times;16 (no generado proceduralmente)
+          para que las acciones tengan enemigos y testigos v&aacute;lidos.
+        </p>
+
+        <div class="field-grid field-grid--compact">
+          <label class="field">Habilidad
+            <input id="ability" type="number" value="14" />
+          </label>
+          <label class="field">Prof. bonus
+            <input id="prof" type="number" value="2" />
+          </label>
+          <label class="field">CD
+            <input id="dc" type="number" value="13" />
+          </label>
+          <label class="field field--grow">Dados extra
+            <input id="extraDice" type="text" value="1d6" autocomplete="off" />
+          </label>
+        </div>
+
+        <div class="field-grid field-grid--compact">
+          <label class="field field--grow">Tipo de roll probabil&iacute;stico
+            <select id="rollKind">
+              <option value="stealth">stealth</option>
+              <option value="execution_normal">execution_normal</option>
+              <option value="execution_brutal">execution_brutal</option>
+              <option value="submission">submission</option>
+              <option value="capture">capture</option>
+              <option value="disgust">disgust</option>
+            </select>
+          </label>
+          <label class="field">Ruido
+            <input id="noiseLevel" type="number" min="0" value="4" />
+          </label>
+          <label class="field">Chain
+            <input id="chainCount" type="number" min="1" max="3" value="1" />
+          </label>
+          <label class="field">Brutalidad
+            <input id="brutality" type="number" min="10" max="100" value="75" />
+          </label>
+          <label class="field">Radio testigos
+            <input id="witnessRadius" type="number" min="1" value="8" />
+          </label>
+        </div>
+
+        <div class="field-grid field-grid--compact">
+          <label class="field field--grow">Modo de sigilo
+            <select id="stealthMode">
+              <option value="execution">execution</option>
+              <option value="grapple_submit">grapple_submit</option>
+              <option value="capture">capture</option>
+              <option value="brutal_execution">brutal_execution</option>
+              <option value="struggle_release">struggle_release</option>
+            </select>
+          </label>
+          <label class="field field--grow">Objetivo de sigilo
+            <select id="stealthTarget"></select>
+          </label>
+        </div>
+
+        <div class="button-row">
+          <button id="btnRoll" type="button" class="btn">Tirar d20 / check</button>
+          <button id="btnProbRoll" type="button" class="btn">Roll probabil&iacute;stico</button>
+          <button id="btnDetection" type="button" class="btn">Evaluar detenci&oacute;n</button>
+          <button id="btnStealth" type="button" class="btn">Resolver sigilo</button>
+          <button id="btnDisgust" type="button" class="btn">Resolver asco/insanidad</button>
+          <button id="btnStabilize" type="button" class="btn">Estabilizar sanidad</button>
+        </div>
+
+        <pre id="rulesOut" class="pre">Sin acciones de reglas.</pre>
+      </section>
+
+      <section class="panel panel--logs" aria-labelledby="logs-title">
+        <div class="panel__head">
+          <h2 id="logs-title">Logs y advertencias estructuradas</h2>
+          <button id="btnClearLogs" type="button" class="btn btn--compact">Limpiar logs</button>
+        </div>
+        <div class="log-columns">
+          <div class="log-column">
+            <h3>Logs</h3>
+            <div id="logs" class="log"></div>
+          </div>
+          <div class="log-column">
+            <h3>Advertencias</h3>
+            <div id="warnings" class="log log--warnings"></div>
+          </div>
+        </div>
+        <details>
+          <summary>JSON crudo (resumen)</summary>
+          <pre id="rawJson" class="pre pre--compact">{}</pre>
+        </details>
+      </section>
+    </main>
+
+    <footer class="tester-footer">
+      <span>D-D Hextate · tester exterior · core ESM puro</span>
+      <span class="hint">
+        Servir desde la ra&iacute;z del repositorio: <code>node scripts/serve-web.mjs 8123</code>
+        y abrir <code>http://localhost:8123/web/index.html</code>.
+      </span>
+    </footer>
+  </div>
+
+  <noscript>
+    <p class="noscript">Este tester necesita JavaScript y m&oacute;dulos ESM.</p>
+  </noscript>
+
   <script type="module" src="./app.js"></script>
 </body>
 </html>
