@@ -363,6 +363,14 @@ const pngCorrupt = await mapFromPng(whitePixels, async () => ({ width: 16, heigh
 });
 assert.equal(pngCorrupt.ok, true);
 assert.ok(pngCorrupt.warnings.some((entry) => entry.code === "PALETTE_COLOR_MISMATCH"));
+
+const clampedPixels = new Uint8ClampedArray(whitePixels);
+const pngClamped = await mapFromPng(clampedPixels, async () => ({ width: 16, height: 16, rgba: clampedPixels }), {
+  seed: 2,
+  branchId: "png-clamped",
+});
+assert.equal(pngClamped.ok, true);
+assert.ok(pngClamped.warnings.some((entry) => entry.code === "PALETTE_COLOR_MISMATCH"));
 for (const entry of pngCorrupt.warnings) {
   assert.ok(entry.eventId && Number.isFinite(entry.tick) && Number.isFinite(entry.seed) && entry.branchId);
 }

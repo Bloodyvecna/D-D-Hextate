@@ -392,12 +392,15 @@ export async function mapFromPng(pngBytes, decodePng, options = {}) {
   if (typeof decodePng !== "function") {
     throw new TypeError("mapFromPng requiere una función decodePng(buffer) -> { width, height, rgba }.");
   }
-  const input = typeof Buffer !== "undefined" && pngBytes instanceof Uint8Array && !Buffer.isBuffer(pngBytes)
-    ? Buffer.from(pngBytes)
-    : pngBytes;
-  const decoded = await decodePng(input);
-  if (!decoded || !Array.isArray(decoded.rgba) && !(decoded.rgba instanceof Uint8Array)) {
-    throw new TypeError("decodePng debe devolver { width, height, rgba }.");
+  const decoded = await decodePng(pngBytes);
+  const rgba = decoded?.rgba;
+  if (
+    !decoded ||
+    typeof decoded.width !== "number" ||
+    typeof decoded.height !== "number" ||
+    !Array.isArray(rgba) && !ArrayBuffer.isView(rgba)
+  ) {
+    throw new TypeError("decodePng debe devolver { width, height, rgba } con rgba como Array o TypedArray.");
   }
   const width = Math.trunc(finiteNumber(decoded.width, 0));
   const height = Math.trunc(finiteNumber(decoded.height, 0));

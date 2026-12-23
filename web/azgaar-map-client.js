@@ -6,6 +6,7 @@ import { generateAzgaarLikeMap, normalizeAzgaarMap } from "../core/maps/azgaarAd
 import { interpretMap, getVisibleChunks, simulateDistantEconomy } from "../core/maps/mapInterpreter.js";
 import {
   serializeMap,
+  deserializeMap,
   loadMap,
   mapToPng,
   mapFromPng,
@@ -45,7 +46,7 @@ export function createAzgaarMapClient(options = {}) {
   const storage = options.storage ?? createBrowserStorage();
   const economyTable = options.economyTable ?? { schemaVersion: 1, chunks: [] };
   const key = options.key ?? DEFAULT_MAP_KEY;
-  const economyLinks = options.economyLinks ?? null;
+  let economyLinks = options.economyLinks ?? null;
   let current = options.map ?? null;
   let interpreted = current
     ? interpretMap(current, { economyTable, economyLinks })
@@ -98,6 +99,21 @@ export function createAzgaarMapClient(options = {}) {
       return { map, interpreted: interp, saved, warnings: map.warnings };
     },
 
+    importSerialized(raw, params = {}) {
+      const result = deserializeMap(raw, params);
+      if (!result.ok) return result;
+      const interp = rebuild(result.map);
+      const saved = persist(result.map);
+      return { map: result.map, interpreted: interp, saved, warnings: result.warnings };
+    },
+
+    importAny(raw, params = {}) {
+      if (raw && typeof raw === "object" && Array.isArray(raw.chunks)) {
+        return this.importSerialized(raw, params);
+      }
+      return this.importAzgaar(raw, params);
+    },
+
     save() {
       return persist(current);
     },
@@ -106,6 +122,12 @@ export function createAzgaarMapClient(options = {}) {
       const result = loadMap(storage, { key });
       if (result.ok) rebuild(result.map);
       return result;
+    },
+
+    setEconomyLinks(links) {
+      economyLinks = links ?? null;
+      if (current) rebuild(current);
+      return interpreted;
     },
 
     visible(options = {}) {
@@ -152,4 +174,4 @@ export function createAzgaarMapClient(options = {}) {
   };
 }
 
-export { serializeMap, loadMap, saveMap, mapToPng, mapFromPng, normalizeAzgaarMap, generateAzgaarLikeMap };
+export { serializeMap, deserializeMap, loadMap, saveMap, mapToPng, mapFromPng, normalizeAzgaarMap, generateAzgaarLikeMap };
