@@ -251,6 +251,7 @@ const sharedBrowserFiles = [
   "core/palette.js",
   "core/tile-system.js",
   "core/chunk-engine.js",
+  "core/maps/interiorScrawlAdapter.js",
   "core/maps/azgaarAdapter.js",
   "core/maps/mapInterpreter.js",
   "core/maps/mapPersistence.js",

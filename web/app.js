@@ -21,6 +21,7 @@ import {
   mapToPng,
   mapFromPng,
 } from "../core/maps/mapPersistence.js";
+import { generateInteriorScrawlMap } from "../core/maps/interiorScrawlAdapter.js";
 import { runWorldTick } from "../core/engine/worldTick.js";
 import { createInitialState } from "../core/state/schema.js";
 import { createRoller } from "../core/dice/roller.js";
@@ -667,6 +668,39 @@ function generateMap(options = {}) {
   return map;
 }
 
+function generateInterior() {
+  const archetype = $("interiorArchetype")?.value ?? "everyday_interior";
+  const width = Number($("interiorWidth")?.value) || 64;
+  const height = Number($("interiorHeight")?.value) || 64;
+  const anchorChunk = $("interiorAnchorChunk")?.value?.trim() || "chunk_0_0";
+  const ax = Number($("interiorAnchorX")?.value) || 0;
+  const ay = Number($("interiorAnchorY")?.value) || 0;
+  const seed = Number($("seed")?.value) || 1337;
+  const branchId = $("branchId")?.value?.trim() || "main";
+  const map = generateInteriorScrawlMap({
+    seed,
+    branchId,
+    archetype,
+    width,
+    height,
+    chunkSize: 16,
+    overworldAnchor: { overworldChunkId: anchorChunk, x: ax, y: ay },
+  });
+  ui.economyLinks = {};
+  ui.activeChunk = { cx: 0, cy: 0 };
+  setMap(map, { replaceWarnings: true });
+  resetGameState(map.seed, map.branchId);
+  addLog("INFO", "INTERIOR_GENERATED", "Interior procedural generado.", {
+    archetype: map.archetype,
+    width: map.width,
+    height: map.height,
+    chunks: map.chunks.length,
+    portals: map.portals.length,
+  });
+  setStatus(`Interior ${archetype} generado (${map.width}x${map.height}).`);
+  return map;
+}
+
 function loadLocalMap() {
   try {
     if (typeof localStorage === "undefined") return { ok: false, missing: true, error: "localStorage no está disponible." };
@@ -1251,6 +1285,7 @@ async function importPngFile(file) {
 }
 
 function bindEvents() {
+  $("btnGenerateInterior")?.addEventListener("click", generateInterior);
   $("btnGenerate")?.addEventListener("click", () => {
     generateMap({
       seed: $("seed")?.value,
