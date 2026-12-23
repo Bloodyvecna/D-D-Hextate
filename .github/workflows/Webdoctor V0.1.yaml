@@ -1,0 +1,156 @@
+name: Web Cache & Deploy Doctor
+
+on:
+  workflow_dispatch:
+    inputs:
+      pages_url:
+        description: "URL opcional de GitHub Pages a sondear (ej: https://usuario.github.io/repo/web/)"
+        required: false
+        default: ""
+      cache_bust:
+        description: "Etiqueta de prueba para cache-busting (ej: diag-1)"
+        required: false
+        default: "diag1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-cache-doctor-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run web, ESM and workflow diagnostics
+        shell: bash
+        env:
+          PAGES_URL: ${{ inputs.pages_url }}
+          CACHE_BUST: ${{ inputs.cache_bust }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+import glob
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+root = Path(".")
+pages_url = os.environ.get("PAGES_URL", "").strip()
+bust = os.environ.get("CACHE_BUST", "diag1").strip() or "diag1"
+
+# 1. Validar workflows YAML
+yaml_errors = []
+for wf in sorted(glob.glob(".github/workflows/*.y*ml")):
+    try:
+        import yaml
+        yaml.safe_load(Path(wf).read_text(encoding="utf-8", errors="replace"))
+    except ImportError:
+        break
+    except Exception as exc:
+        yaml_errors.append({"file": wf, "error": str(exc).splitlines()[0]})
+
+# 2. Detectar Service Workers y archivos web
+sw_files = [
+    p.as_posix() for p in root.rglob("*.js")
+    if "node_modules" not in p.parts and ("sw" in p.stem.lower() or "service-worker" in p.stem.lower())
+]
+
+# 3. Revisar referencias HTML locales y ESM/Node leaks en web/
+broken_refs = []
+node_leaks = []
+web_files = sorted(p for p in root.glob("web/**/*") if p.is_file())
+
+for html in [p for p in web_files if p.suffix.lower() in {".html", ".htm"}]:
+    text = html.read_text(encoding="utf-8", errors="replace")
+    for attr in ("src", "href"):
+        for m in re.finditer(rf'{attr}=["\']([^"\']+)["\']', text):
+            ref = m.group(1)
+            if ref.startswith(("http://", "https://", "data:", "#", "mailto:")):
+                continue
+            clean_ref = ref.split("?", 1)[0].split("#", 1)[0]
+            target = (html.parent / clean_ref).resolve()
+            if not target.exists():
+                broken_refs.append({"from": html.as_posix(), "ref": ref})
+
+for js in [p for p in web_files if p.suffix.lower() in {".js", ".mjs"}]:
+    text = js.read_text(encoding="utf-8", errors="replace")
+    if re.search(r'\brequire\s*\(|from\s+["\']node:|import\s*\(\s*["\']node:', text):
+        node_leaks.append(js.as_posix())
+
+# 4. Sondeo HTTP opcional (cabeceras de caché y marcador)
+http_probe = {"checked": False}
+if pages_url:
+    sep = "&" if "?" in pages_url else "?"
+    probe_url = f"{pages_url}{sep}v={bust}"
+    try:
+        req = urllib.request.Request(probe_url, headers={"Cache-Control": "no-cache"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            body = resp.read(4096).decode("utf-8", errors="replace")
+            http_probe = {
+                "checked": True,
+                "url": probe_url,
+                "status": resp.status,
+                "cache_control": headers.get("cache-control", ""),
+                "etag": headers.get("etag", ""),
+                "last_modified": headers.get("last-modified", ""),
+                "has_app_js_ref": "app.js" in body,
+            }
+    except Exception as exc:
+        http_probe = {"checked": True, "url": probe_url, "error": str(exc)}
+
+digest = {
+    "schema": "web-cache-doctor/v1",
+    "service_workers": sw_files,
+    "broken_html_refs": broken_refs,
+    "web_node_or_require_leaks": node_leaks,
+    "yaml_errors": yaml_errors,
+    "http_probe": http_probe,
+}
+
+Path("web_doctor_digest.json").write_text(
+    json.dumps(digest, indent=2, ensure_ascii=False) + "\n",
+    encoding="utf-8",
+)
+
+txt_lines = [
+    f"WEB_DOCTOR v1 | sw={len(sw_files)} broken_refs={len(broken_refs)} node_leaks={len(node_leaks)} yaml_err={len(yaml_errors)}",
+    f"HTTP: {json.dumps(http_probe, ensure_ascii=False)}",
+    "BROKEN_REFS: " + (", ".join(f"{x['from']}->{x['ref']}" for x in broken_refs) or "none"),
+    "NODE_LEAKS: " + (", ".join(node_leaks) or "none"),
+]
+Path("web_doctor_digest.txt").write_text("\n".join(txt_lines) + "\n", encoding="utf-8")
+
+summary_lines = [
+    f"- Web Doctor: {len(broken_refs)} ref(s) rotas en HTML, {len(node_leaks)} fuga(s) Node/require en `web/`",
+    f"- Service Workers detectados: {len(sw_files)} | Workflows YAML con error: {len(yaml_errors)}",
+    f"- Sondeo HTTP: {'no solicitado' if not http_probe.get('checked') else http_probe.get('status', http_probe.get('error'))}",
+    "- Artefactos: `web_doctor_digest.json` y `web_doctor_digest.txt`",
+]
+
+summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+if summary_path:
+    with open(summary_path, "a", encoding="utf-8") as fh:
+        fh.write("\n".join(summary_lines) + "\n")
+PY
+
+      - name: Upload doctor artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-cache-doctor
+          path: |
+            web_doctor_digest.json
+            web_doctor_digest.txt
+          if-no-files-found: ignore
+          retention-days: 7
