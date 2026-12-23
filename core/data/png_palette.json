@@ -181,6 +181,36 @@
         "echo": false,
         "wetness": 0.0
       }
+    },
+    "#E44899": {
+      "id": "stairs_down",
+      "walkable": true,
+      "blocksLos": false,
+      "cover": 0,
+      "obstacle": "stairs",
+      "spawn": null,
+      "environment": {
+        "light": 0.9,
+        "noiseMultiplier": 1.0,
+        "perceptionModifier": 0,
+        "echo": false,
+        "wetness": 0.0
+      }
+    },
+    "#FBF124": {
+      "id": "chest",
+      "walkable": true,
+      "blocksLos": false,
+      "cover": 0.2,
+      "obstacle": "chest",
+      "spawn": null,
+      "environment": {
+        "light": 0.6,
+        "noiseMultiplier": 1.0,
+        "perceptionModifier": 0,
+        "echo": false,
+        "wetness": 0.0
+      }
     }
   }
 }
