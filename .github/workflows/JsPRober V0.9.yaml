@@ -1,0 +1,338 @@
+name: Probe JS/MJS/CJS, JSON, HTML & YAML Changes
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_file:
+        description: "Archivo objetivo (ej: src/app.js, package.json, index.html, config.yaml)"
+        required: false
+        default: ""
+      digest_format:
+        description: "Formato principal del digest (txt o json)"
+        required: false
+        default: "json"
+  push:
+    paths:
+      - "**/*.js"
+      - "**/*.mjs"
+      - "**/*.cjs"
+      - "**/*.json"
+      - "**/*.html"
+      - "**/*.htm"
+      - "**/*.yaml"
+      - "**/*.yml"
+      - "!**/node_modules/**"
+      - "!**/dist/**"
+      - "!**/build/**"
+      - "!.git/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-js-json-html-yaml-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Collect JS/MJS/CJS, JSON, HTML & YAML map + digest
+        shell: bash
+        env:
+          RAW_TARGET: ${{ inputs.target_file }}
+          DIGEST_FORMAT: ${{ inputs.digest_format }}
+        run: |
+          set -euo pipefail
+
+          TARGET="$(printf '%s' "$RAW_TARGET"    | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          FORMAT="$(printf '%s' "$DIGEST_FORMAT" | tr -d '\r' | tr 'A-Z' 'a-z' \
+                    | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          case "$FORMAT" in
+            txt|json) ;;
+            *) FORMAT="json" ;;
+          esac
+
+          REPORT_FILE="probe_report.md"
+          DIGEST_TXT="probe_audit_digest.txt"
+          DIGEST_JSON="probe_audit_digest.json"
+
+          EXCLUDE_ARGS=(
+            --exclude-dir=node_modules
+            --exclude-dir=dist
+            --exclude-dir=build
+            --exclude-dir=.git
+          )
+
+          {
+            echo "## Probe JS/MJS/CJS, JSON, HTML & YAML Report"
+            echo "- Target: \`${TARGET:-all-changed-or-repo}\`"
+            echo "- Format: \`${FORMAT}\`"
+            echo ""
+
+            echo "### 1. HTML script/link/id/meta/href/src map"
+            grep -rnE "<script|<link|id=|<meta|data-|href=|src=" \
+              --include="*.html" --include="*.htm" \
+              "${EXCLUDE_ARGS[@]}" . || true
+
+            echo ""
+            echo "### 2. JS/MJS/CJS imports/exports/DOM/listeners map"
+            grep -rnE "import\s|export\s|require\(|addEventListener|querySelector|getElementById|getElementsBy|window\.|globalThis\.|document\.|module\.exports|import\(" \
+              --include="*.js" --include="*.mjs" --include="*.cjs" \
+              "${EXCLUDE_ARGS[@]}" . || true
+
+            echo ""
+            echo "### 3. JSON keys/structure map"
+            grep -rnE '"[^"]+"\s*:' \
+              --include="*.json" \
+              "${EXCLUDE_ARGS[@]}" . || true
+
+            echo ""
+            echo "### 4. YAML top-level & nested keys"
+            grep -rnE "^[a-zA-Z_][a-zA-Z0-9_.-]*:|^  [a-zA-Z_][a-zA-Z0-9_.-]*:" \
+              --include="*.yaml" --include="*.yml" \
+              "${EXCLUDE_ARGS[@]}" . || true
+
+            if [ -n "$TARGET" ] && [ -f "$TARGET" ]; then
+              BASENAME="$(basename "$TARGET")"
+              echo ""
+              echo "### 5. Target references across repo"
+              {
+                grep -rnF "$TARGET" "${EXCLUDE_ARGS[@]}" . || true
+                if [ "$BASENAME" != "$TARGET" ]; then
+                  grep -rnF "$BASENAME" "${EXCLUDE_ARGS[@]}" . || true
+                fi
+              } | sort -u
+
+              echo ""
+              echo "### 6. Numbered lines of target ($TARGET)"
+              nl -ba "$TARGET"
+            elif [ -n "$TARGET" ]; then
+              echo ""
+              echo "### 5. Target warning"
+              echo "- No se encontró el archivo objetivo: \`$TARGET\`"
+            fi
+          } > "$REPORT_FILE"
+
+          TARGET_ENV="$TARGET" \
+          FORMAT_ENV="$FORMAT" \
+          DIGEST_JSON_ENV="$DIGEST_JSON" \
+          DIGEST_TXT_ENV="$DIGEST_TXT" \
+          REPORT_FILE_ENV="$REPORT_FILE" \
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+
+          ignore_dirs = {"node_modules", "dist", "build", ".git"}
+          root = Path(".")
+
+          js_files, json_files, json_errors = [], [], []
+          html_files, yaml_files, yaml_errors = [], [], []
+
+          html_refs  = {}
+          js_imports = {}
+          json_keys  = {}
+          yaml_keys  = {}
+
+          try:
+              import yaml as _yaml
+              HAS_YAML = True
+          except ImportError:
+              HAS_YAML = False
+
+          for p in root.rglob("*"):
+              if not p.is_file():
+                  continue
+              if any(part in ignore_dirs for part in p.parts):
+                  continue
+              rel = p.as_posix()
+              suf = p.suffix.lower()
+
+              if suf in {".js", ".mjs", ".cjs"}:
+                  js_files.append(rel)
+                  text = p.read_text(encoding="utf-8", errors="replace")
+                  imps = set()
+                  imps.update(m.group(1) for m in re.finditer(
+                      r"""from\s+['"]([^'"]+)['"]""", text))
+                  imps.update(m.group(1) for m in re.finditer(
+                      r"""require\(\s*['"]([^'"]+)['"]\s*\)""", text))
+                  imps.update(m.group(1) for m in re.finditer(
+                      r"""import\(\s*['"]([^'"]+)['"]\s*\)""", text))
+                  if imps:
+                      js_imports[rel] = sorted(imps)
+
+              elif suf == ".json":
+                  json_files.append(rel)
+                  try:
+                      data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                      if isinstance(data, dict):
+                          json_keys[rel] = list(data.keys())[:30]
+                  except Exception as exc:
+                      json_errors.append({"file": rel, "error": str(exc)})
+
+              elif suf in {".html", ".htm"}:
+                  html_files.append(rel)
+                  text = p.read_text(encoding="utf-8", errors="replace")
+                  refs = set()
+                  for m in re.finditer(
+                      r"""(?:src|href)\s*=\s*['"]([^'"]+)['"]""",
+                      text, re.IGNORECASE):
+                      refs.add(m.group(1))
+                  if refs:
+                      html_refs[rel] = sorted(refs)
+
+              elif suf in {".yaml", ".yml"}:
+                  yaml_files.append(rel)
+                  text = p.read_text(encoding="utf-8", errors="replace")
+                  top = set()
+                  for line in text.splitlines():
+                      if not line or line.startswith((" ", "\t", "#", "---", "-")):
+                          continue
+                      m = re.match(r"^([A-Za-z_][A-Za-z0-9_.-]*)\s*:", line)
+                      if m:
+                          top.add(m.group(1))
+                  if top:
+                      yaml_keys[rel] = sorted(top)[:30]
+                  if HAS_YAML:
+                      try:
+                          _yaml.safe_load(text)
+                      except Exception as exc:
+                          yaml_errors.append({"file": rel, "error": str(exc)})
+
+          def basename(path_like):
+              return Path(path_like.split("?")[0].split("#")[0]).name
+
+          js_by_name   = {Path(f).name: f for f in js_files}
+          json_by_name = {Path(f).name: f for f in json_files}
+          html_by_name = {Path(f).name: f for f in html_files}
+
+          html_to_js = {}
+          for hf, refs in html_refs.items():
+              hits = [js_by_name[basename(r)] for r in refs
+                      if basename(r) in js_by_name]
+              if hits:
+                  html_to_js[hf] = sorted(set(hits))[:10]
+
+          js_to_json = {}
+          for jf, imps in js_imports.items():
+              hits = [json_by_name[basename(i)] for i in imps
+                      if basename(i) in json_by_name]
+              if hits:
+                  js_to_json[jf] = sorted(set(hits))[:10]
+
+          known = set(js_by_name) | set(json_by_name) | set(html_by_name)
+          broken_html_refs = []
+          for hf, refs in html_refs.items():
+              for r in refs:
+                  if r.startswith(("http://", "https://", "//", "data:",
+                                   "mailto:", "#", "tel:")):
+                      continue
+                  b = basename(r)
+                  if b and b not in known and "." in b:
+                      broken_html_refs.append({"from": hf, "ref": r})
+
+          target   = os.environ.get("TARGET_ENV", "")
+          fmt      = os.environ.get("FORMAT_ENV", "json")
+          d_json   = Path(os.environ.get("DIGEST_JSON_ENV", "probe_audit_digest.json"))
+          d_txt    = Path(os.environ.get("DIGEST_TXT_ENV",  "probe_audit_digest.txt"))
+          report   = Path(os.environ.get("REPORT_FILE_ENV", "probe_report.md"))
+          target_ok = bool(target) and Path(target).is_file()
+
+          all_imports  = sorted({i for v in js_imports.values() for i in v})
+          all_htmlrefs = sorted({r for v in html_refs.values() for r in v})
+
+          digest = {
+              "schema": "agent-gemini-audit-digest/v2",
+              "preferred_format": fmt,
+              "target_file": target or None,
+              "target_exists": target_ok,
+              "report_file": report.name,
+              "environment": {"yaml_parser_available": HAS_YAML},
+              "counts": {
+                  "js_files":  len(js_files),
+                  "mjs_files": sum(1 for f in js_files if f.endswith(".mjs")),
+                  "cjs_files": sum(1 for f in js_files if f.endswith(".cjs")),
+                  "json_files": len(json_files),
+                  "json_parse_errors": len(json_errors),
+                  "html_files": len(html_files),
+                  "yaml_files": len(yaml_files),
+                  "yaml_parse_errors": len(yaml_errors),
+              },
+              "samples": {
+                  "js":   sorted(js_files)[:100],
+                  "json": sorted(json_files)[:100],
+                  "html": sorted(html_files)[:50],
+                  "yaml": sorted(yaml_files)[:50],
+              },
+              "errors": {
+                  "json": json_errors[:50],
+                  "yaml": yaml_errors[:50],
+              },
+              "references": {
+                  "html_refs":  {k: v[:20] for k, v in list(html_refs.items())[:50]},
+                  "js_imports": {k: v[:20] for k, v in list(js_imports.items())[:100]},
+                  "json_keys":  {k: v[:15] for k, v in list(json_keys.items())[:50]},
+                  "yaml_keys":  {k: v[:15] for k, v in list(yaml_keys.items())[:50]},
+              },
+              "cross_file": {
+                  "html_to_js": html_to_js,
+                  "js_to_json": js_to_json,
+                  "broken_html_refs": broken_html_refs[:50],
+              },
+              "hints": {
+                  "unique_js_imports": len(all_imports),
+                  "unique_html_refs":  len(all_htmlrefs),
+                  "top_js_imports":    all_imports[:30],
+                  "top_html_refs":     all_htmlrefs[:30],
+              },
+          }
+
+          d_json.write_text(json.dumps(digest, indent=2, ensure_ascii=False) + "\n",
+                            encoding="utf-8")
+
+          txt = [
+              f"AUDIT_DIGEST v2 | preferred={fmt} | target={target or 'none'} | target_exists={target_ok}",
+              f"COUNTS: js={len(js_files)} json={len(json_files)} json_err={len(json_errors)} "
+              f"html={len(html_files)} yaml={len(yaml_files)} yaml_err={len(yaml_errors)}",
+              "JSON_ERRORS: " + (", ".join(f"{e['file']}:{e['error']}"
+                                           for e in json_errors[:10]) or "none"),
+              "YAML_ERRORS: " + (", ".join(f"{e['file']}:{e['error']}"
+                                           for e in yaml_errors[:10]) or "none"),
+              "CROSS_FILE: html->js=" + str(len(html_to_js)) +
+              " js->json=" + str(len(js_to_json)) +
+              " broken_html_refs=" + str(len(broken_html_refs)),
+              "TOP_IMPORTS: " + ", ".join(all_imports[:25]),
+              "TOP_HTML_REFS: " + ", ".join(all_htmlrefs[:25]),
+          ]
+          d_txt.write_text("\n".join(txt) + "\n", encoding="utf-8")
+
+          active = d_json.name if fmt == "json" else d_txt.name
+          summary = [
+              f"- Probe completado (`target={target or 'repo'}` | estado="
+              f"{'present' if target_ok else ('missing' if target else 'auto')})",
+              f"- Escaneados: {len(js_files)} JS/MJS/CJS · {len(json_files)} JSON · "
+              f"{len(html_files)} HTML · {len(yaml_files)} YAML",
+              f"- JSON errors: {len(json_errors)} · YAML errors: {len(yaml_errors)}",
+              f"- Cross-file: {len(html_to_js)} HTML→JS · {len(js_to_json)} JS→JSON · "
+              f"{len(broken_html_refs)} broken HTML refs",
+              f"- Digest activo: `{active}` (adjuntos `{d_json.name}` y `{d_txt.name}`)",
+          ]
+          sp = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+          if sp:
+              with open(sp, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(summary) + "\n")
+          PY
+
+      - name: Upload audit digests and report
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-audit-digest
+          path: |
+            probe_report.md
+            probe_audit_digest.json
+            probe_audit_digest.txt
+          if-no-files-found: ignore
+          retention-days: 7
