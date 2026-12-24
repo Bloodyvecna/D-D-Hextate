@@ -1,0 +1,361 @@
+name: Web Cache & Deploy Doctor
+
+on:
+  workflow_dispatch:
+    inputs:
+      pages_url:
+        description: "URL opcional de GitHub Pages a sondear (ej: https://usuario.github.io/repo/web/)"
+        required: false
+        default: ""
+      cache_bust:
+        description: "Etiqueta de prueba para cache-busting (ej: diag-1)"
+        required: false
+        default: "diag1"
+      web_root:
+        description: "Raíz web forzada (ej: web, public, docs). Vacío = autodetectar"
+        required: false
+        default: ""
+  push:
+    paths:
+      - "web/**"
+      - "public/**"
+      - "docs/**"
+      - "site/**"
+      - "**/*.html"
+      - "**/*.htm"
+      - "**/*.js"
+      - "**/*.mjs"
+      - "**/*.cjs"
+      - "**/*.yaml"
+      - "**/*.yml"
+      - "!**/node_modules/**"
+      - "!**/dist/**"
+      - "!**/build/**"
+      - "!.git/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-cache-doctor-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run web, ESM and workflow diagnostics
+        shell: bash
+        env:
+          PAGES_URL:  ${{ inputs.pages_url }}
+          CACHE_BUST: ${{ inputs.cache_bust }}
+          WEB_ROOT:   ${{ inputs.web_root }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import glob
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+
+          # ---------- config ----------
+          root           = Path(".")
+          pages_url      = os.environ.get("PAGES_URL", "").strip()
+          bust           = os.environ.get("CACHE_BUST", "diag1").strip() or "diag1"
+          web_root_input = os.environ.get("WEB_ROOT", "").strip()
+
+          try:
+              import yaml as _yaml
+              HAS_YAML = True
+          except ImportError:
+              HAS_YAML = False
+              _yaml = None
+
+          ignore_dirs = {"node_modules", "dist", "build", ".git", "__pycache__"}
+
+          # ---------- web_roots ----------
+          if web_root_input:
+              web_roots = [Path(web_root_input)] if Path(web_root_input).is_dir() else []
+          else:
+              candidates = [Path("web"), Path("public"), Path("docs"), Path("site")]
+              web_roots = [c for c in candidates if c.is_dir()]
+              if not web_roots:
+                  web_roots = [Path(".")]  # fallback: raíz del repo
+
+          web_roots_str = [r.as_posix() for r in web_roots]
+
+          # ---------- 1. YAML validation ----------
+          yaml_files  = sorted(glob.glob(".github/workflows/*.y*ml"))
+          yaml_errors = []
+          if HAS_YAML:
+              for wf in yaml_files:
+                  try:
+                      _yaml.safe_load(Path(wf).read_text(encoding="utf-8", errors="replace"))
+                  except Exception as exc:
+                      first = str(exc).splitlines()[0] if str(exc) else "parse error"
+                      yaml_errors.append({"file": wf, "error": first})
+
+          # ---------- 2. Collect web_files ----------
+          web_files = []
+          for r in web_roots:
+              for p in r.rglob("*"):
+                  if not p.is_file():
+                      continue
+                  if any(part in ignore_dirs for part in p.parts):
+                      continue
+                  web_files.append(p)
+
+          html_files = [p for p in web_files if p.suffix.lower() in {".html", ".htm"}]
+          js_files   = [p for p in web_files if p.suffix.lower() in {".js", ".mjs", ".cjs"}]
+
+          # ---------- 3. Service workers ----------
+          sw_files = []
+          for js in js_files:
+              name = js.stem.lower()
+              if name == "sw" or "service-worker" in name or "serviceworker" in name:
+                  sw_files.append(js.as_posix())
+
+          # ---------- 4. SW registrations in JS ----------
+          sw_registrations = []
+          for js in js_files:
+              text = js.read_text(encoding="utf-8", errors="replace")
+              for m in re.finditer(
+                  r"""navigator\.serviceWorker\.register\(\s*['"]([^'"]+)['"]""", text
+              ):
+                  sw_registrations.append({"from": js.as_posix(), "script": m.group(1)})
+
+          # ---------- 5. HTML refs + module scripts + SRI ----------
+          broken_refs       = []
+          html_module       = []
+          integrity_attrs   = []
+          crossorigin_attrs = []
+          local_prefixes    = ("http://", "https://", "//", "data:",
+                               "mailto:", "tel:", "javascript:", "#")
+
+          for html in html_files:
+              text = html.read_text(encoding="utf-8", errors="replace")
+
+              if re.search(r'<script[^>]+type\s*=\s*["\']module["\']', text, re.I):
+                  html_module.append(html.as_posix())
+
+              for m in re.finditer(
+                  r'<script\b[^>]*\bintegrity\s*=\s*["\']([^"\']+)["\'][^>]*>',
+                  text, re.I
+              ):
+                  integrity_attrs.append({"file": html.as_posix(), "integrity": m.group(1)[:60]})
+
+              for m in re.finditer(
+                  r'<script\b[^>]*\bcrossorigin\b[^>]*>', text, re.I
+              ):
+                  crossorigin_attrs.append({"file": html.as_posix()})
+
+              for attr in ("src", "href"):
+                  for m in re.finditer(
+                      rf'{attr}\s*=\s*["\']([^"\']+)["\']', text, re.I
+                  ):
+                      ref = m.group(1)
+                      if ref.startswith(local_prefixes) or not ref:
+                          continue
+                      clean_ref = ref.split("?", 1)[0].split("#", 1)[0]
+                      if not clean_ref:
+                          continue
+                      target = (html.parent / clean_ref).resolve()
+                      try:
+                          target.relative_to(root.resolve())
+                      except ValueError:
+                          broken_refs.append({
+                              "from": html.as_posix(),
+                              "ref": ref,
+                              "reason": "outside-repo",
+                          })
+                          continue
+                      if not target.exists():
+                          broken_refs.append({
+                              "from": html.as_posix(),
+                              "ref": ref,
+                              "reason": "missing",
+                          })
+
+          # ---------- 6. Node / ESM leaks in web/ ----------
+          node_leak_patterns = [
+              (r'\brequire\s*\(',            "require()"),
+              (r'from\s+["\']node:',         "node: import"),
+              (r'import\s*\(\s*["\']node:',  "dynamic node: import"),
+              (r'\bprocess\.env\b',          "process.env"),
+              (r'\bBuffer\b',                "Buffer"),
+              (r'\b__dirname\b',             "__dirname"),
+              (r'\b__filename\b',            "__filename"),
+              (r'\bmodule\.exports\b',       "module.exports"),
+              (r'\bexports\.\w+\s*=',        "exports.x ="),
+          ]
+          node_leaks = []
+          for js in js_files:
+              text = js.read_text(encoding="utf-8", errors="replace")
+              hits = [label for pat, label in node_leak_patterns if re.search(pat, text)]
+              if hits:
+                  node_leaks.append({"file": js.as_posix(), "patterns": hits})
+
+          # ---------- 7. HTTP probe ----------
+          http_probe = {"checked": False}
+          if pages_url:
+              sep       = "&" if "?" in pages_url else "?"
+              probe_url = f"{pages_url}{sep}v={bust}"
+              try:
+                  req = urllib.request.Request(probe_url, headers={
+                      "Cache-Control": "no-cache",
+                      "Pragma":        "no-cache",
+                      "User-Agent":    "web-doctor/2",
+                  })
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      headers = {k.lower(): v for k, v in resp.headers.items()}
+                      body    = resp.read().decode("utf-8", errors="replace")
+                      has_any_script = bool(re.search(
+                          r'<script[^>]+src\s*=', body, re.I))
+                      http_probe = {
+                          "checked":         True,
+                          "url":             probe_url,
+                          "status":          resp.status,
+                          "content_type":    headers.get("content-type", ""),
+                          "cache_control":   headers.get("cache-control", ""),
+                          "age":             headers.get("age", ""),
+                          "etag":            headers.get("etag", ""),
+                          "last_modified":   headers.get("last-modified", ""),
+                          "server":          headers.get("server", ""),
+                          "has_any_script":  has_any_script,
+                          "body_bytes":      len(body),
+                      }
+              except urllib.error.HTTPError as exc:
+                  http_probe = {
+                      "checked": True,
+                      "url":     probe_url,
+                      "error":   f"HTTP {exc.code}",
+                      "code":    exc.code,
+                  }
+              except Exception as exc:
+                  http_probe = {
+                      "checked": True,
+                      "url":     probe_url,
+                      "error":   str(exc),
+                  }
+
+          # ---------- 8. Cache policy analysis ----------
+          cache_analysis = {}
+          if http_probe.get("checked") and http_probe.get("cache_control") is not None:
+              cc = http_probe.get("cache_control", "").lower()
+              m  = re.search(r'max-age=(\d+)', cc)
+              sm = re.search(r's-maxage=(\d+)', cc)
+              cache_analysis = {
+                  "has_cache_control": bool(cc),
+                  "no_store":          "no-store"       in cc,
+                  "no_cache":          "no-cache"       in cc,
+                  "must_revalidate":   "must-revalidate" in cc,
+                  "immutable":         "immutable"      in cc,
+                  "max_age":           m.group(1)  if m  else None,
+                  "s_maxage":          sm.group(1) if sm else None,
+              }
+
+          # ---------- 9. Digest ----------
+          counts = {
+              "yaml_files":         len(yaml_files),
+              "yaml_errors":        len(yaml_errors),
+              "web_files":          len(web_files),
+              "html_files":         len(html_files),
+              "js_files":           len(js_files),
+              "service_workers":    len(sw_files),
+              "sw_registrations":   len(sw_registrations),
+              "html_module_scripts":len(html_module),
+              "broken_html_refs":   len(broken_refs),
+              "node_leaks":         len(node_leaks),
+              "integrity_attrs":    len(integrity_attrs),
+              "crossorigin_attrs":  len(crossorigin_attrs),
+          }
+
+          digest = {
+              "schema": "web-cache-doctor/v2",
+              "environment": {
+                  "yaml_parser_available": HAS_YAML,
+              },
+              "web_roots": web_roots_str,
+              "counts":    counts,
+              "samples": {
+                  "web_files":   sorted(p.as_posix() for p in web_files)[:100],
+                  "html_files":  sorted(p.as_posix() for p in html_files)[:50],
+                  "js_files":    sorted(p.as_posix() for p in js_files)[:100],
+                  "yaml_files":  yaml_files[:50],
+              },
+              "errors": {
+                  "yaml": yaml_errors[:50],
+              },
+              "service_workers":      sw_files,
+              "sw_registrations":     sw_registrations,
+              "html_module_scripts":  html_module[:50],
+              "broken_html_refs":     broken_refs[:50],
+              "node_or_require_leaks":node_leaks[:50],
+              "integrity_attrs":      integrity_attrs[:50],
+              "crossorigin_attrs":    crossorigin_attrs[:50],
+              "http_probe":           http_probe,
+              "cache_analysis":       cache_analysis,
+          }
+
+          Path("web_doctor_digest.json").write_text(
+              json.dumps(digest, indent=2, ensure_ascii=False) + "\n",
+              encoding="utf-8",
+          )
+
+          txt_lines = [
+              f"WEB_DOCTOR v2 | web_roots={','.join(web_roots_str) or 'none'} | "
+              f"yaml_parser={'yes' if HAS_YAML else 'no'}",
+              f"COUNTS: web={len(web_files)} html={len(html_files)} js={len(js_files)} "
+              f"sw={len(sw_files)} yaml={len(yaml_files)} yaml_err={len(yaml_errors)}",
+              f"ISSUES: broken_refs={len(broken_refs)} node_leaks={len(node_leaks)} "
+              f"sw_registrations={len(sw_registrations)} module_scripts={len(html_module)}",
+              "BROKEN_DETAIL: " + (", ".join(
+                  f"{x['from']}->{x['ref']}({x['reason']})"
+                  for x in broken_refs[:10]) or "none"),
+              "NODE_LEAK_DETAIL: " + (", ".join(
+                  f"{x['file']}[{','.join(x['patterns'])}]"
+                  for x in node_leaks[:10]) or "none"),
+              f"HTTP: {json.dumps(http_probe, ensure_ascii=False)}",
+              f"CACHE: {json.dumps(cache_analysis, ensure_ascii=False)}",
+          ]
+          Path("web_doctor_digest.txt").write_text(
+              "\n".join(txt_lines) + "\n", encoding="utf-8")
+
+          # ---------- 10. Step summary ----------
+          active = "solicitado" if http_probe.get("checked") else "no solicitado"
+          summary_lines = [
+              f"- Web Doctor v2 (`web_roots={','.join(web_roots_str) or 'none'}`)",
+              f"- Escaneados: {len(web_files)} archivos web · {len(html_files)} HTML · "
+              f"{len(js_files)} JS/MJS/CJS · {len(sw_files)} SW",
+              f"- Refs HTML rotas: {len(broken_refs)} · Fugas Node: {len(node_leaks)} · "
+              f"Registros SW: {len(sw_registrations)} · Module scripts: {len(html_module)}",
+              f"- YAML: {len(yaml_files)} archivos · {len(yaml_errors)} errores · "
+              f"parser={'sí' if HAS_YAML else 'no'}",
+              f"- HTTP probe: {active} "
+              f"({http_probe.get('status', http_probe.get('error', '-'))})",
+              "- Artefactos: `web_doctor_digest.json` y `web_doctor_digest.txt`",
+          ]
+          sp = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+          if sp:
+              with open(sp, "a", encoding="utf-8") as fh:
+                  fh.write("\n".join(summary_lines) + "\n")
+          PY
+
+      - name: Upload doctor artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-cache-doctor
+          path: |
+            web_doctor_digest.json
+            web_doctor_digest.txt
+          if-no-files-found: ignore
+          retention-days: 7
